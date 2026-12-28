@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { X, Calendar, Repeat, Building, Users, Sparkles, AlertCircle } from 'lucide-react';
+import { X, Calendar, Repeat, Building, Users, Sparkles, AlertCircle, Lock, AlertTriangle } from 'lucide-react';
 import {
   Client,
   ComplianceType,
@@ -11,11 +11,10 @@ import {
 } from '../../types';
 import { SaveRecurringRuleInput } from '../../services/recurring-tasks.service';
 import {
-  ADVANCE_TAX_MAX_DAY,
   clientHasWorkType,
   DEFAULT_CUSTOM_DUE_DAYS_OFFSET,
   formatOrdinal,
-  isAdvanceTaxCompliance,
+  getRuleScheduleConstraints,
   MONTH_NAMES,
   previewUpcomingRuns,
 } from '../../utils/compliance-schedule';
@@ -68,13 +67,50 @@ const RecurringRuleModal: React.FC<RecurringRuleModalProps> = ({
     [complianceTypes, complianceTypeId]
   );
 
-  const isAdvTaxSelected =
-    frequency === 'quarterly' && quarterTriggerMode === 'quarter_end_month';
+  const constraints = useMemo(
+    () =>
+      getRuleScheduleConstraints(
+        selectedCompliance,
+        frequency,
+        executionMonth,
+        quarterTriggerMode
+      ),
+    [selectedCompliance, frequency, executionMonth, quarterTriggerMode]
+  );
 
-  const maxDayAllowed = isAdvTaxSelected ? ADVANCE_TAX_MAX_DAY : 31;
+  const effectiveFrequency: RecurringFrequency =
+    constraints.lockedFrequency ?? frequency;
+  const effectiveQuarterMode: QuarterTriggerMode =
+    effectiveFrequency === 'quarterly'
+      ? constraints.lockedQuarterMode ?? quarterTriggerMode
+      : 'post_quarter_end';
+  const effectiveMonth: number | null =
+    effectiveFrequency === 'yearly'
+      ? constraints.allowedMonths.includes(executionMonth)
+        ? executionMonth
+        : constraints.allowedMonths[constraints.allowedMonths.length - 1]
+      : null;
+
+  // Recompute day range for the finalized effective month/frequency
+  const finalConstraints = useMemo(
+    () =>
+      getRuleScheduleConstraints(
+        selectedCompliance,
+        effectiveFrequency,
+        effectiveMonth,
+        effectiveQuarterMode
+      ),
+    [selectedCompliance, effectiveFrequency, effectiveMonth, effectiveQuarterMode]
+  );
+
+  const effectiveDay = Math.max(
+    finalConstraints.minDay,
+    Math.min(executionDay, finalConstraints.maxDay)
+  );
+
   const dayOptions = useMemo(
-    () => Array.from({ length: maxDayAllowed }, (_, i) => i + 1),
-    [maxDayAllowed]
+    () => Array.from({ length: finalConstraints.maxDay }, (_, i) => i + 1),
+    [finalConstraints.maxDay]
   );
 
   const activeStaff = useMemo(() => staff.filter(s => s.is_active), [staff]);
@@ -82,7 +118,8 @@ const RecurringRuleModal: React.FC<RecurringRuleModalProps> = ({
   const groupedCompliances = useMemo(
     () =>
       complianceTypes
-        .filter(ct => ct.frequency !== 'as_needed' || ct.code === 'OTHERS')
+        // "Custom Recurring Task" (empty value) covers generic "Other" entries
+        .filter(ct => ct.code !== 'OTH' && ct.code !== 'OTHERS')
         .reduce((acc, ct) => {
           const cat = ct.category || 'Others';
           if (!acc[cat]) acc[cat] = [];
@@ -93,61 +130,118 @@ const RecurringRuleModal: React.FC<RecurringRuleModalProps> = ({
   );
 
   const matchingClients = useMemo(() => {
-    if (!selectedCompliance || selectedCompliance.code === 'OTHERS') return clients;
+    if (!selectedCompliance) return clients;
     return clients.filter(c => clientHasWorkType(c, selectedCompliance.code, complianceTypes));
   }, [clients, selectedCompliance, complianceTypes]);
 
+  const scheduleSummaryBadge = useMemo(() => {
+    if (!constraints.isFrequencyLocked || !constraints.lockedFrequency) return null;
+
+    if (constraints.lockedFrequency === 'monthly') {
+      const duePart = constraints.dueDay
+        ? ` · Due on the ${formatOrdinal(constraints.dueDay)} of next month`
+        : '';
+      return `Monthly${duePart}`;
+    }
+
+    if (constraints.lockedFrequency === 'quarterly') {
+      const monthsPart =
+        constraints.lockedQuarterMode === 'quarter_end_month'
+          ? 'Mar, Jun, Sep, Dec'
+          : 'Jan, Apr, Jul, Oct';
+      const duePart = constraints.dueDay
+        ? ` · Due on the ${formatOrdinal(constraints.dueDay)}`
+        : '';
+      return `Quarterly (${monthsPart})${duePart}`;
+    }
+
+    const duePart =
+      constraints.knownDueMonth && constraints.dueDay
+        ? ` · Due on ${formatOrdinal(constraints.dueDay)} ${MONTH_NAMES[constraints.knownDueMonth - 1]}`
+        : '';
+    return `Yearly${duePart}`;
+  }, [constraints]);
+
   const handleComplianceChange = (nextId: string) => {
     setComplianceTypeId(nextId);
-    const ct = complianceTypes.find(c => c.id === nextId);
+    const ct = complianceTypes.find(c => c.id === nextId) || null;
     if (!ct) return;
 
     if (!rule) {
       setTitle(ct.name);
-      const applicable =
-        ct.code === 'OTHERS'
-          ? clients.map(c => c.id)
-          : clients.filter(c => clientHasWorkType(c, ct.code, complianceTypes)).map(c => c.id);
+      const applicable = clients
+        .filter(c => clientHasWorkType(c, ct.code, complianceTypes))
+        .map(c => c.id);
       setSelectedClients(applicable);
     }
 
-    if (ct.frequency === 'monthly' || ct.frequency === 'quarterly' || ct.frequency === 'yearly') {
-      setFrequency(ct.frequency);
+    const nextConstraints = getRuleScheduleConstraints(ct, frequency, executionMonth, quarterTriggerMode);
+    if (nextConstraints.lockedFrequency) {
+      setFrequency(nextConstraints.lockedFrequency);
     }
+    if (nextConstraints.lockedQuarterMode) {
+      setQuarterTriggerMode(nextConstraints.lockedQuarterMode);
+    }
+    if (nextConstraints.lockedFrequency === 'yearly') {
+      const safeMonth = nextConstraints.allowedMonths.includes(executionMonth)
+        ? executionMonth
+        : nextConstraints.allowedMonths[nextConstraints.allowedMonths.length - 1];
+      setExecutionMonth(safeMonth);
+      const monthConstraints = getRuleScheduleConstraints(
+        ct,
+        'yearly',
+        safeMonth,
+        'post_quarter_end'
+      );
+      setExecutionDay(prev => Math.min(prev, monthConstraints.maxDay));
+    } else {
+      setExecutionDay(prev => Math.min(prev, nextConstraints.maxDay));
+    }
+  };
 
-    if (isAdvanceTaxCompliance(ct)) {
-      setQuarterTriggerMode('quarter_end_month');
-      setExecutionDay(prev => Math.min(prev, ADVANCE_TAX_MAX_DAY));
-    } else if (ct.frequency === 'quarterly') {
-      setQuarterTriggerMode('post_quarter_end');
-    }
+  const handleMonthChange = (nextMonth: number) => {
+    setExecutionMonth(nextMonth);
+    const nextConstraints = getRuleScheduleConstraints(
+      selectedCompliance,
+      effectiveFrequency,
+      nextMonth,
+      effectiveQuarterMode
+    );
+    setExecutionDay(prev => Math.min(prev, nextConstraints.maxDay));
   };
 
   const handleQuarterModeChange = (mode: QuarterTriggerMode) => {
     setQuarterTriggerMode(mode);
-    if (mode === 'quarter_end_month' && executionDay > ADVANCE_TAX_MAX_DAY) {
-      setExecutionDay(ADVANCE_TAX_MAX_DAY);
-    }
+    const nextConstraints = getRuleScheduleConstraints(
+      selectedCompliance,
+      effectiveFrequency,
+      effectiveMonth,
+      mode
+    );
+    setExecutionDay(prev => Math.min(prev, nextConstraints.maxDay));
   };
 
   const handleFrequencyChange = (nextFreq: RecurringFrequency) => {
     setFrequency(nextFreq);
-    if (nextFreq === 'quarterly' && isAdvanceTaxCompliance(selectedCompliance)) {
-      setQuarterTriggerMode('quarter_end_month');
-      setExecutionDay(prev => Math.min(prev, ADVANCE_TAX_MAX_DAY));
-    } else if (nextFreq !== 'quarterly') {
-      setQuarterTriggerMode('post_quarter_end');
-    }
+    const nextMode: QuarterTriggerMode = nextFreq === 'quarterly' ? quarterTriggerMode : 'post_quarter_end';
+    setQuarterTriggerMode(nextMode);
+    const nextConstraints = getRuleScheduleConstraints(
+      selectedCompliance,
+      nextFreq,
+      executionMonth,
+      nextMode
+    );
+    setExecutionDay(prev => Math.min(prev, nextConstraints.maxDay));
   };
 
   const upcomingRuns = useMemo(() => {
     try {
       return previewUpcomingRuns(
         {
-          frequency,
-          execution_day: Math.min(executionDay, maxDayAllowed),
-          execution_month: frequency === 'yearly' ? executionMonth : null,
-          quarter_trigger_mode: frequency === 'quarterly' ? quarterTriggerMode : 'post_quarter_end',
+          frequency: effectiveFrequency,
+          execution_day: effectiveDay,
+          execution_month: effectiveMonth,
+          quarter_trigger_mode: effectiveQuarterMode,
           due_days_offset: dueDaysOffset,
         },
         selectedCompliance,
@@ -158,11 +252,10 @@ const RecurringRuleModal: React.FC<RecurringRuleModalProps> = ({
       return [];
     }
   }, [
-    frequency,
-    executionDay,
-    maxDayAllowed,
-    executionMonth,
-    quarterTriggerMode,
+    effectiveFrequency,
+    effectiveDay,
+    effectiveMonth,
+    effectiveQuarterMode,
     dueDaysOffset,
     selectedCompliance,
     startDate,
@@ -202,10 +295,10 @@ const RecurringRuleModal: React.FC<RecurringRuleModalProps> = ({
         title: title.trim(),
         description: description.trim() || null,
         priority,
-        frequency,
-        execution_day: Math.min(executionDay, maxDayAllowed),
-        execution_month: frequency === 'yearly' ? executionMonth : null,
-        quarter_trigger_mode: frequency === 'quarterly' ? quarterTriggerMode : 'post_quarter_end',
+        frequency: effectiveFrequency,
+        execution_day: effectiveDay,
+        execution_month: effectiveMonth,
+        quarter_trigger_mode: effectiveQuarterMode,
         due_days_offset: dueDaysOffset,
         start_date: startDate || todayISO,
         is_active: isActive,
@@ -218,6 +311,9 @@ const RecurringRuleModal: React.FC<RecurringRuleModalProps> = ({
       setIsSaving(false);
     }
   };
+
+  const isCustomOrAsNeeded =
+    !selectedCompliance || selectedCompliance.frequency === 'as_needed';
 
   return (
     <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
@@ -246,7 +342,7 @@ const RecurringRuleModal: React.FC<RecurringRuleModalProps> = ({
         </div>
 
         <form onSubmit={handleSubmit} className="p-6 space-y-6">
-          {/* Compliance & Title */}
+          {/* Compliance & Priority */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
               <label className="block text-sm font-medium text-gray-700 mb-1.5">
@@ -318,52 +414,75 @@ const RecurringRuleModal: React.FC<RecurringRuleModalProps> = ({
 
           {/* Schedule Section */}
           <div className="bg-purple-50 border border-purple-200 rounded-xl p-4 space-y-4">
-            <div className="flex items-center space-x-2">
-              <Calendar className="h-5 w-5 text-purple-600" />
-              <h3 className="font-semibold text-gray-900">Schedule Configuration</h3>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center space-x-2">
+                <Calendar className="h-5 w-5 text-purple-600" />
+                <h3 className="font-semibold text-gray-900">Schedule Configuration</h3>
+              </div>
+              {scheduleSummaryBadge && (
+                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-purple-800 bg-purple-100 border border-purple-200 px-2.5 py-1 rounded-full">
+                  <Lock className="h-3 w-3" />
+                  {scheduleSummaryBadge}
+                </span>
+              )}
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-              <div>
-                <label className="block text-xs font-semibold text-gray-600 uppercase mb-1">
-                  Frequency
-                </label>
-                <select
-                  value={frequency}
-                  onChange={e => handleFrequencyChange(e.target.value as RecurringFrequency)}
-                  className="w-full px-3 py-2 border border-gray-300 rounded-lg bg-white text-sm focus:ring-2 focus:ring-purple-500 focus:outline-none"
-                >
-                  <option value="monthly">Monthly</option>
-                  <option value="quarterly">Quarterly</option>
-                  <option value="yearly">Yearly</option>
-                </select>
+            {finalConstraints.needsConfirmationReason && (
+              <div className="flex items-start gap-2 bg-amber-50 border border-amber-200 text-amber-800 rounded-lg p-3 text-xs">
+                <AlertTriangle className="h-4 w-4 flex-shrink-0 mt-0.5 text-amber-600" />
+                <span>{finalConstraints.needsConfirmationReason}</span>
               </div>
+            )}
 
-              {frequency === 'yearly' && (
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              {/* Show Frequency selector ONLY for Custom or 'as_needed' compliance types */}
+              {!constraints.isFrequencyLocked && (
                 <div>
                   <label className="block text-xs font-semibold text-gray-600 uppercase mb-1">
-                    Month
+                    Frequency
                   </label>
                   <select
-                    value={executionMonth}
-                    onChange={e => setExecutionMonth(Number(e.target.value))}
+                    value={frequency}
+                    onChange={e => handleFrequencyChange(e.target.value as RecurringFrequency)}
                     className="w-full px-3 py-2 border border-gray-300 rounded-lg bg-white text-sm focus:ring-2 focus:ring-purple-500 focus:outline-none"
                   >
-                    {MONTH_NAMES.map((name, idx) => (
-                      <option key={name} value={idx + 1}>
-                        {name}
+                    <option value="monthly">Monthly</option>
+                    <option value="quarterly">Quarterly</option>
+                    <option value="yearly">Yearly</option>
+                  </select>
+                </div>
+              )}
+
+              {/* Month selector ONLY for Yearly tasks, strictly capped at known statutory due month */}
+              {effectiveFrequency === 'yearly' && (
+                <div>
+                  <label className="block text-xs font-semibold text-gray-600 uppercase mb-1">
+                    Month{' '}
+                    {finalConstraints.knownDueMonth
+                      ? `(Jan–${MONTH_NAMES[finalConstraints.knownDueMonth - 1].slice(0, 3)})`
+                      : ''}
+                  </label>
+                  <select
+                    value={effectiveMonth ?? finalConstraints.allowedMonths[0]}
+                    onChange={e => handleMonthChange(Number(e.target.value))}
+                    className="w-full px-3 py-2 border border-gray-300 rounded-lg bg-white text-sm focus:ring-2 focus:ring-purple-500 focus:outline-none"
+                  >
+                    {finalConstraints.allowedMonths.map(monthNum => (
+                      <option key={monthNum} value={monthNum}>
+                        {MONTH_NAMES[monthNum - 1]}
                       </option>
                     ))}
                   </select>
                 </div>
               )}
 
+              {/* Day dropdown strictly capped at 1..finalConstraints.maxDay */}
               <div>
                 <label className="block text-xs font-semibold text-gray-600 uppercase mb-1">
-                  Day of Month {isAdvTaxSelected ? '(1–15)' : '(1–31)'}
+                  Day of Month (1–{finalConstraints.maxDay})
                 </label>
                 <select
-                  value={Math.min(executionDay, maxDayAllowed)}
+                  value={effectiveDay}
                   onChange={e => setExecutionDay(Number(e.target.value))}
                   className="w-full px-3 py-2 border border-gray-300 rounded-lg bg-white text-sm focus:ring-2 focus:ring-purple-500 focus:outline-none"
                 >
@@ -388,11 +507,12 @@ const RecurringRuleModal: React.FC<RecurringRuleModalProps> = ({
               </div>
             </div>
 
-            {frequency === 'quarterly' && (
+            {/* Quarter trigger mode ONLY for custom / unlocked quarterly tasks */}
+            {effectiveFrequency === 'quarterly' && !constraints.isQuarterModeLocked && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
                 <label
                   className={`flex items-start gap-2.5 p-3 rounded-lg border cursor-pointer bg-white ${
-                    quarterTriggerMode === 'post_quarter_end'
+                    effectiveQuarterMode === 'post_quarter_end'
                       ? 'border-purple-600 ring-1 ring-purple-600'
                       : 'border-gray-200'
                   }`}
@@ -400,7 +520,7 @@ const RecurringRuleModal: React.FC<RecurringRuleModalProps> = ({
                   <input
                     type="radio"
                     name="quarterTriggerMode"
-                    checked={quarterTriggerMode === 'post_quarter_end'}
+                    checked={effectiveQuarterMode === 'post_quarter_end'}
                     onChange={() => handleQuarterModeChange('post_quarter_end')}
                     className="mt-1 text-purple-600"
                   />
@@ -414,7 +534,7 @@ const RecurringRuleModal: React.FC<RecurringRuleModalProps> = ({
 
                 <label
                   className={`flex items-start gap-2.5 p-3 rounded-lg border cursor-pointer bg-white ${
-                    quarterTriggerMode === 'quarter_end_month'
+                    effectiveQuarterMode === 'quarter_end_month'
                       ? 'border-purple-600 ring-1 ring-purple-600'
                       : 'border-gray-200'
                   }`}
@@ -422,7 +542,7 @@ const RecurringRuleModal: React.FC<RecurringRuleModalProps> = ({
                   <input
                     type="radio"
                     name="quarterTriggerMode"
-                    checked={quarterTriggerMode === 'quarter_end_month'}
+                    checked={effectiveQuarterMode === 'quarter_end_month'}
                     onChange={() => handleQuarterModeChange('quarter_end_month')}
                     className="mt-1 text-purple-600"
                   />
@@ -438,7 +558,7 @@ const RecurringRuleModal: React.FC<RecurringRuleModalProps> = ({
               </div>
             )}
 
-            {(!selectedCompliance || selectedCompliance.frequency === 'as_needed') && (
+            {isCustomOrAsNeeded && (
               <div className="max-w-xs">
                 <label className="block text-xs font-semibold text-gray-600 uppercase mb-1">
                   Due Date Offset (days after creation)
@@ -454,7 +574,7 @@ const RecurringRuleModal: React.FC<RecurringRuleModalProps> = ({
               </div>
             )}
 
-            {executionDay >= 29 && !isAdvTaxSelected && (
+            {effectiveDay >= 29 && effectiveQuarterMode !== 'quarter_end_month' && (
               <p className="text-xs text-purple-800 bg-purple-100 rounded-lg px-3 py-2">
                 In shorter months (e.g., February or April), tasks will automatically generate on the last day of that month.
               </p>
@@ -468,7 +588,10 @@ const RecurringRuleModal: React.FC<RecurringRuleModalProps> = ({
                 </div>
                 <ul className="space-y-1 text-xs text-gray-700">
                   {upcomingRuns.map(run => (
-                    <li key={`${run.runDate}-${run.period.periodKey}`} className="flex flex-wrap justify-between gap-2">
+                    <li
+                      key={`${run.runDate}-${run.period.periodKey}`}
+                      className="flex flex-wrap justify-between gap-2"
+                    >
                       <span>
                         <strong className="text-gray-900">{formatDate(run.runDate)}</strong> → creates{' '}
                         <span className="font-medium text-purple-700">{run.period.label}</span>

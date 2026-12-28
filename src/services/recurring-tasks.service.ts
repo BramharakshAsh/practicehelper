@@ -10,9 +10,9 @@ import {
   RecurringTaskRule,
 } from '../types';
 import {
-  ADVANCE_TAX_MAX_DAY,
   computeNextRunDate,
   DEFAULT_CUSTOM_DUE_DAYS_OFFSET,
+  getRuleScheduleConstraints,
   ruleMatchesClientWorkTypes,
 } from '../utils/compliance-schedule';
 
@@ -36,22 +36,57 @@ export interface SaveRecurringRuleInput {
   client_ids: string[];
 }
 
-function normalizeRulePayload(input: SaveRecurringRuleInput) {
-  const isYearly = input.frequency === 'yearly';
-  const isAdvTaxQuarterly =
-    input.frequency === 'quarterly' && input.quarter_trigger_mode === 'quarter_end_month';
+function normalizeRulePayload(
+  input: SaveRecurringRuleInput,
+  compliance?: Pick<ComplianceType, 'name' | 'code' | 'frequency' | 'due_day'> | null
+) {
+  const constraints = getRuleScheduleConstraints(
+    compliance,
+    input.frequency,
+    input.execution_month,
+    input.quarter_trigger_mode
+  );
 
-  const executionDay = isAdvTaxQuarterly
-    ? Math.max(1, Math.min(input.execution_day, ADVANCE_TAX_MAX_DAY))
-    : Math.max(1, Math.min(input.execution_day, 31));
+  const effectiveFrequency: RecurringFrequency =
+    constraints.lockedFrequency ?? input.frequency;
+  const effectiveQuarterMode: QuarterTriggerMode =
+    effectiveFrequency === 'quarterly'
+      ? constraints.lockedQuarterMode ?? input.quarter_trigger_mode
+      : 'post_quarter_end';
 
-  const executionMonth = isYearly ? input.execution_month ?? 1 : null;
+  const isYearly = effectiveFrequency === 'yearly';
+  let effectiveMonth: number | null = null;
+  if (isYearly) {
+    const requestedMonth = input.execution_month ?? constraints.allowedMonths[constraints.allowedMonths.length - 1];
+    if (!constraints.allowedMonths.includes(requestedMonth)) {
+      throw new Error(
+        `Selected month is after the due date for ${compliance?.name || 'this compliance type'}.`
+      );
+    }
+    effectiveMonth = requestedMonth;
+  }
+
+  // Re-evaluate max day with the finalized frequency/month/mode
+  const finalConstraints = getRuleScheduleConstraints(
+    compliance,
+    effectiveFrequency,
+    effectiveMonth,
+    effectiveQuarterMode
+  );
+
+  if (input.execution_day < finalConstraints.minDay || input.execution_day > finalConstraints.maxDay) {
+    throw new Error(
+      `Generation day must be between ${finalConstraints.minDay} and ${finalConstraints.maxDay} for ${compliance?.name || 'this rule'}.`
+    );
+  }
+
+  const executionDay = Math.trunc(input.execution_day);
   const nextRunDate = computeNextRunDate(
     {
-      frequency: input.frequency,
+      frequency: effectiveFrequency,
       execution_day: executionDay,
-      execution_month: executionMonth,
-      quarter_trigger_mode: input.quarter_trigger_mode,
+      execution_month: effectiveMonth,
+      quarter_trigger_mode: effectiveQuarterMode,
     },
     input.start_date,
     true
@@ -65,11 +100,10 @@ function normalizeRulePayload(input: SaveRecurringRuleInput) {
     title: input.title.trim(),
     description: input.description?.trim() || null,
     priority: input.priority,
-    frequency: input.frequency,
+    frequency: effectiveFrequency,
     execution_day: executionDay,
-    execution_month: executionMonth,
-    quarter_trigger_mode:
-      input.frequency === 'quarterly' ? input.quarter_trigger_mode : 'post_quarter_end',
+    execution_month: effectiveMonth,
+    quarter_trigger_mode: effectiveQuarterMode,
     due_days_offset: input.due_days_offset ?? DEFAULT_CUSTOM_DUE_DAYS_OFFSET,
     start_date: input.start_date,
     next_run_date: nextRunDate,
@@ -78,6 +112,18 @@ function normalizeRulePayload(input: SaveRecurringRuleInput) {
 }
 
 class RecurringTasksService {
+  private async fetchComplianceForRule(
+    complianceTypeId?: string | null
+  ): Promise<Pick<ComplianceType, 'name' | 'code' | 'frequency' | 'due_day'> | null> {
+    if (!complianceTypeId) return null;
+    const { data, error } = await supabase
+      .from('compliance_types')
+      .select('name, code, frequency, due_day')
+      .eq('id', complianceTypeId)
+      .maybeSingle();
+    if (error) throw error;
+    return (data as Pick<ComplianceType, 'name' | 'code' | 'frequency' | 'due_day'> | null);
+  }
   async getRecurringRules(): Promise<RecurringTaskRule[]> {
     const firmId = useAuthStore.getState().user?.firm_id;
     if (!firmId) return [];
@@ -119,7 +165,8 @@ class RecurringTasksService {
     const user = useAuthStore.getState().user;
     if (!user?.firm_id) throw new Error('User not authenticated');
 
-    const payload = normalizeRulePayload(input);
+    const compliance = await this.fetchComplianceForRule(input.compliance_type_id);
+    const payload = normalizeRulePayload(input, compliance);
     const { data, error } = await supabase
       .from('recurring_task_rules')
       .insert({
@@ -143,7 +190,8 @@ class RecurringTasksService {
     const firmId = useAuthStore.getState().user?.firm_id;
     if (!firmId) throw new Error('User not authenticated');
 
-    const payload = normalizeRulePayload(input);
+    const compliance = await this.fetchComplianceForRule(input.compliance_type_id);
+    const payload = normalizeRulePayload(input, compliance);
     const { data, error } = await supabase
       .from('recurring_task_rules')
       .update({ ...payload, updated_at: new Date().toISOString() })

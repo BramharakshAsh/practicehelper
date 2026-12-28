@@ -60,6 +60,193 @@ export interface StaffPickResult {
   method: 'smart' | 'random' | 'fixed';
 }
 
+export interface RuleScheduleConstraints {
+  isFrequencyLocked: boolean;
+  lockedFrequency: RecurringFrequency | null;
+  isQuarterModeLocked: boolean;
+  lockedQuarterMode: QuarterTriggerMode | null;
+  allowedMonths: number[]; // 1-12 (for yearly selection)
+  minDay: number;
+  maxDay: number; // Strictly capped so generation never falls after statutory due date
+  dueDay: number | null; // Valid calendar day (1-31) if configured on compliance_type
+  knownDueMonth: number | null; // 1-12 only for yearly codes explicitly defined in code
+  needsConfirmationReason: string | null;
+}
+
+/**
+ * Return the explicitly configured statutory due month (1-12) for yearly compliance codes
+ * already defined in CAControl. Returns null for unknown/ambiguous codes so callers
+ * do not silently assume a due month.
+ */
+export function getKnownYearlyDueMonth(
+  compliance?: Pick<ComplianceType, 'code' | 'frequency'> | null
+): number | null {
+  if (!compliance || compliance.frequency !== 'yearly') return null;
+  const code = (compliance.code || '').toUpperCase();
+  if (code === 'ITR_NONAUDIT') return 7; // July
+  if (code === 'TAX_AUDIT' || code === 'TAX-AUDIT' || code === 'AUDIT' || code === 'STAT_AUDIT') {
+    return 9; // September
+  }
+  if (code === '3CEB' || code === 'TP-AUDIT' || code === 'ITR_AUDIT') return 10; // October
+  if (code.startsWith('GSTR9')) return 12; // December
+  return null;
+}
+
+/**
+ * Derive UI and validation constraints for a recurring task rule from its linked compliance_type.
+ * Standard compliance types lock frequency (and quarterly trigger mode) and cap day/month choices
+ * so a recurring task can never be scheduled after its configured due date.
+ */
+export function getRuleScheduleConstraints(
+  compliance: Pick<ComplianceType, 'name' | 'code' | 'frequency' | 'due_day'> | null | undefined,
+  selectedFrequency: RecurringFrequency,
+  selectedMonth?: number | null,
+  selectedQuarterMode: QuarterTriggerMode = 'post_quarter_end'
+): RuleScheduleConstraints {
+  // Custom task (no linked compliance type)
+  if (!compliance) {
+    const isAdvTaxMode =
+      selectedFrequency === 'quarterly' && selectedQuarterMode === 'quarter_end_month';
+    const monthForDays = selectedFrequency === 'yearly' ? selectedMonth || 1 : null;
+    const maxDay = isAdvTaxMode
+      ? ADVANCE_TAX_MAX_DAY
+      : monthForDays
+        ? getDaysInMonth(2028, monthForDays) // Allow Feb 29 (clamped to 28 in non-leap years)
+        : 31;
+    return {
+      isFrequencyLocked: false,
+      lockedFrequency: null,
+      isQuarterModeLocked: false,
+      lockedQuarterMode: null,
+      allowedMonths: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+      minDay: 1,
+      maxDay,
+      dueDay: null,
+      knownDueMonth: null,
+      needsConfirmationReason: null,
+    };
+  }
+
+  const rawDueDay =
+    typeof compliance.due_day === 'number' && compliance.due_day > 0 ? compliance.due_day : null;
+  const hasValidCalendarDueDay = rawDueDay !== null && rawDueDay <= 31;
+  const validDueDay = hasValidCalendarDueDay ? rawDueDay : null;
+
+  // Compliance types configured as 'as_needed' (no fixed frequency in DB)
+  if (compliance.frequency === 'as_needed') {
+    const isAdvTaxMode =
+      selectedFrequency === 'quarterly' && selectedQuarterMode === 'quarter_end_month';
+    const monthForDays = selectedFrequency === 'yearly' ? selectedMonth || 1 : null;
+    const calendarMax = monthForDays ? getDaysInMonth(2028, monthForDays) : 31;
+    const maxDay = isAdvTaxMode
+      ? Math.min(ADVANCE_TAX_MAX_DAY, validDueDay ?? ADVANCE_TAX_MAX_DAY)
+      : Math.min(calendarMax, validDueDay ?? calendarMax);
+
+    return {
+      isFrequencyLocked: false,
+      lockedFrequency: null,
+      isQuarterModeLocked: false,
+      lockedQuarterMode: null,
+      allowedMonths: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+      minDay: 1,
+      maxDay,
+      dueDay: validDueDay,
+      knownDueMonth: null,
+      needsConfirmationReason:
+        `${compliance.name} has frequency "as_needed" in compliance settings (no fixed schedule). Please confirm the frequency and run date manually.`,
+    };
+  }
+
+  // Monthly standard compliance (e.g., GSTR-1 Monthly due_day=11 -> days 1..11)
+  if (compliance.frequency === 'monthly') {
+    return {
+      isFrequencyLocked: true,
+      lockedFrequency: 'monthly',
+      isQuarterModeLocked: true,
+      lockedQuarterMode: 'post_quarter_end',
+      allowedMonths: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+      minDay: 1,
+      maxDay: validDueDay ?? 31,
+      dueDay: validDueDay,
+      knownDueMonth: null,
+      needsConfirmationReason: hasValidCalendarDueDay
+        ? null
+        : `${compliance.name} does not have a valid due day configured. Please confirm the run day manually.`,
+    };
+  }
+
+  // Quarterly standard compliance (Advance Tax -> quarter_end_month 1..15; others -> post_quarter_end 1..due_day)
+  if (compliance.frequency === 'quarterly') {
+    const isAdvTax = isAdvanceTaxCompliance(compliance);
+    const lockedQuarterMode: QuarterTriggerMode = isAdvTax
+      ? 'quarter_end_month'
+      : 'post_quarter_end';
+    const maxDay = isAdvTax
+      ? Math.min(ADVANCE_TAX_MAX_DAY, validDueDay ?? ADVANCE_TAX_MAX_DAY)
+      : validDueDay ?? 31;
+
+    return {
+      isFrequencyLocked: true,
+      lockedFrequency: 'quarterly',
+      isQuarterModeLocked: true,
+      lockedQuarterMode,
+      allowedMonths: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+      minDay: 1,
+      maxDay,
+      dueDay: validDueDay,
+      knownDueMonth: null,
+      needsConfirmationReason: hasValidCalendarDueDay
+        ? null
+        : `${compliance.name} does not have a valid due day configured. Please confirm the run day manually.`,
+    };
+  }
+
+  // Yearly standard compliance
+  const knownDueMonth = getKnownYearlyDueMonth(compliance);
+  const allowedMonths = knownDueMonth
+    ? Array.from({ length: knownDueMonth }, (_, i) => i + 1)
+    : [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+
+  const effectiveMonth =
+    selectedMonth && allowedMonths.includes(selectedMonth)
+      ? selectedMonth
+      : allowedMonths[allowedMonths.length - 1];
+  const calendarDaysInMonth = getDaysInMonth(2028, effectiveMonth);
+
+  let maxDay = calendarDaysInMonth;
+  if (knownDueMonth !== null && validDueDay !== null) {
+    // Only cap by due_day when generating in the actual due month; earlier months allow any valid day
+    maxDay =
+      effectiveMonth === knownDueMonth
+        ? Math.min(validDueDay, calendarDaysInMonth)
+        : calendarDaysInMonth;
+  } else if (knownDueMonth === null && validDueDay !== null) {
+    maxDay = Math.min(validDueDay, calendarDaysInMonth);
+  }
+
+  let needsConfirmationReason: string | null = null;
+  if (rawDueDay !== null && rawDueDay > 31) {
+    needsConfirmationReason =
+      `${compliance.name} has due_day=${rawDueDay} (not a calendar day of month) and no confirmed due month in compliance settings. Please verify your generation month and day.`;
+  } else if (knownDueMonth === null) {
+    needsConfirmationReason =
+      `${compliance.name} does not have a confirmed statutory due month in compliance settings yet. Please verify your generation month and day.`;
+  }
+
+  return {
+    isFrequencyLocked: true,
+    lockedFrequency: 'yearly',
+    isQuarterModeLocked: true,
+    lockedQuarterMode: 'post_quarter_end',
+    allowedMonths,
+    minDay: 1,
+    maxDay,
+    dueDay: validDueDay,
+    knownDueMonth,
+    needsConfirmationReason,
+  };
+}
+
 /**
  * Number of calendar days in a 1-based month (1=Jan .. 12=Dec).
  * Uses UTC to stay immune to server or browser DST transitions.

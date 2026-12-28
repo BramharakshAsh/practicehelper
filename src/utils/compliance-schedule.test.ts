@@ -6,6 +6,7 @@ import {
   computeNextRunDate,
   computePeriodForRun,
   formatDateISO,
+  getRuleScheduleConstraints,
   pickStaffForClient,
   previewUpcomingRuns,
   ruleMatchesClientWorkTypes,
@@ -153,4 +154,85 @@ test('ruleMatchesClientWorkTypes matches category case-insensitively', () => {
     ruleMatchesClientWorkTypes({ compliance_category: 'ROC' }, ['GST'], cts),
     false
   );
+});
+
+test('getRuleScheduleConstraints locks frequency and caps days at due_day for standard types', () => {
+  // GSTR-1 Monthly -> locked monthly, days 1..11
+  const gstr1m = getRuleScheduleConstraints(
+    { name: 'GSTR-1 (Monthly)', code: 'GSTR1_M', frequency: 'monthly', due_day: 11 },
+    'yearly'
+  );
+  assert.equal(gstr1m.isFrequencyLocked, true);
+  assert.equal(gstr1m.lockedFrequency, 'monthly');
+  assert.equal(gstr1m.maxDay, 11);
+  assert.equal(gstr1m.needsConfirmationReason, null);
+
+  // TDS Payment -> locked monthly, days 1..7
+  const tdsPay = getRuleScheduleConstraints(
+    { name: 'TDS Payment', code: 'TDS_PAY', frequency: 'monthly', due_day: 7 },
+    'monthly'
+  );
+  assert.equal(tdsPay.maxDay, 7);
+
+  // Advance Tax (IT_ADV) -> locked quarterly quarter_end_month, days 1..15
+  const advTax = getRuleScheduleConstraints(
+    { name: 'Advance Tax', code: 'IT_ADV', frequency: 'quarterly', due_day: 15 },
+    'monthly'
+  );
+  assert.equal(advTax.isFrequencyLocked, true);
+  assert.equal(advTax.lockedFrequency, 'quarterly');
+  assert.equal(advTax.isQuarterModeLocked, true);
+  assert.equal(advTax.lockedQuarterMode, 'quarter_end_month');
+  assert.equal(advTax.maxDay, 15);
+
+  // GSTR-1 Quarterly -> locked quarterly post_quarter_end, days 1..13
+  const gstr1q = getRuleScheduleConstraints(
+    { name: 'GSTR-1 (Quarterly)', code: 'GSTR1_Q', frequency: 'quarterly', due_day: 13 },
+    'monthly'
+  );
+  assert.equal(gstr1q.lockedQuarterMode, 'post_quarter_end');
+  assert.equal(gstr1q.maxDay, 13);
+
+  // Tax Audit Report -> locked yearly, months Jan..Sep, maxDay 30 in Sep and 31 in Aug
+  const taxAuditSep = getRuleScheduleConstraints(
+    { name: 'Tax Audit Report', code: 'TAX_AUDIT', frequency: 'yearly', due_day: 30 },
+    'yearly',
+    9
+  );
+  assert.equal(taxAuditSep.isFrequencyLocked, true);
+  assert.deepEqual(taxAuditSep.allowedMonths, [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+  assert.equal(taxAuditSep.maxDay, 30);
+
+  const taxAuditAug = getRuleScheduleConstraints(
+    { name: 'Tax Audit Report', code: 'TAX_AUDIT', frequency: 'yearly', due_day: 30 },
+    'yearly',
+    8
+  );
+  assert.equal(taxAuditAug.maxDay, 31);
+
+  // Form MGT-7 (due_day=60, unknown due month) -> does NOT assume, surfaces confirmation warning
+  const mgt7 = getRuleScheduleConstraints(
+    { name: 'Form MGT-7', code: 'MGT7', frequency: 'yearly', due_day: 60 },
+    'yearly',
+    11
+  );
+  assert.equal(mgt7.isFrequencyLocked, true);
+  assert.equal(mgt7.knownDueMonth, null);
+  assert.equal(mgt7.maxDay, 30);
+  assert.ok(mgt7.needsConfirmationReason);
+
+  // Form MSME-1 (as_needed) -> frequency NOT locked, surfaces confirmation warning
+  const msme1 = getRuleScheduleConstraints(
+    { name: 'Form MSME-1', code: 'MSME1', frequency: 'as_needed', due_day: 30 },
+    'monthly'
+  );
+  assert.equal(msme1.isFrequencyLocked, false);
+  assert.equal(msme1.maxDay, 30);
+  assert.ok(msme1.needsConfirmationReason);
+
+  // Custom task -> fully unlocked
+  const custom = getRuleScheduleConstraints(null, 'monthly');
+  assert.equal(custom.isFrequencyLocked, false);
+  assert.equal(custom.maxDay, 31);
+  assert.equal(custom.needsConfirmationReason, null);
 });
