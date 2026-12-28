@@ -8,6 +8,7 @@ export const SUBSCRIPTION_LIMITS = {
         audits_per_month: 1,
         auto_tasks_interval_months: 3,
         excel_imports: 1, // Lifetime
+        recurring_rules: 2, // Any 2 active rule types for all applicable clients
     },
     growth: {
         users: 25, // Can be overridden
@@ -15,6 +16,7 @@ export const SUBSCRIPTION_LIMITS = {
         audits_per_month: Infinity,
         auto_tasks_interval_months: 0, // Unlimited
         excel_imports: Infinity,
+        recurring_rules: Infinity,
     }
 };
 
@@ -41,6 +43,7 @@ export class SubscriptionService {
             maxExcelImports: defaults.excel_imports,
             maxAuditsPerMonth: defaults.audits_per_month,
             autoTaskIntervalMonths: defaults.auto_tasks_interval_months,
+            maxRecurringRules: defaults.recurring_rules,
             tier // returning effective tier for UI use if needed
         };
     }
@@ -69,6 +72,13 @@ export class SubscriptionService {
         const { maxAuditsPerMonth } = this.getLimits(firm);
         if (maxAuditsPerMonth === Infinity) return true;
         return auditsCreatedThisMonth < maxAuditsPerMonth;
+    }
+
+    static canAddRecurringRule(firm: Firm | null, activeRulesCount: number): boolean {
+        if (!firm) return false;
+        const { maxRecurringRules } = this.getLimits(firm);
+        if (maxRecurringRules === Infinity) return true;
+        return activeRulesCount < maxRecurringRules;
     }
 
     static canRunAutoTasks(firm: Firm | null): { allowed: boolean; nextRunDate?: Date } {

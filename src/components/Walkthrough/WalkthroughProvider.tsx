@@ -1,8 +1,11 @@
 import React, { useState, useEffect, createContext, useContext } from 'react';
-import Joyride, { CallBackProps, STATUS, Step } from 'react-joyride';
+import Joyride, { ACTIONS, CallBackProps, STATUS, Step } from 'react-joyride';
 import { useLocation } from 'react-router-dom';
 import { useAuthStore } from '../../store/auth.store';
 import { walkthroughSteps } from './steps';
+
+const LEGACY_STORAGE_KEY = 'hasSeenWalkthrough';
+const getStorageKey = (userId: string) => `hasSeenWalkthrough:${userId}`;
 
 interface WalkthroughContextType {
     restartWalkthrough: () => void;
@@ -19,35 +22,58 @@ export const WalkthroughProvider: React.FC<WalkthroughProviderProps> = ({ childr
     const [steps] = useState<Step[]>(walkthroughSteps);
     const [tourKey, setTourKey] = useState(0);
     const location = useLocation();
-    const { isAuthenticated } = useAuthStore();
+    const { isAuthenticated, user } = useAuthStore();
+    const userId = user?.id;
 
     useEffect(() => {
-        const hasSeenWalkthrough = localStorage.getItem('hasSeenWalkthrough');
         const isDashboard = location.pathname.startsWith('/dashboard');
 
-        if (!hasSeenWalkthrough && isAuthenticated && isDashboard) {
+        if (!isAuthenticated || !userId || !isDashboard) {
+            setRun(false);
+            return;
+        }
+
+        const storageKey = getStorageKey(userId);
+        // Migrate the old global flag once to the active user's key, then remove it
+        // so other users logging in on the same browser still see their first-time tour.
+        if (
+            localStorage.getItem(storageKey) === null &&
+            localStorage.getItem(LEGACY_STORAGE_KEY) === 'true'
+        ) {
+            localStorage.setItem(storageKey, 'true');
+            localStorage.removeItem(LEGACY_STORAGE_KEY);
+        }
+
+        const hasSeenWalkthrough = localStorage.getItem(storageKey) === 'true';
+
+        if (!hasSeenWalkthrough) {
             // Delay to ensure dashboard content is rendered
             const timer = setTimeout(() => {
                 setRun(true);
             }, 1500);
             return () => clearTimeout(timer);
-        } else if (!isDashboard || !isAuthenticated) {
+        } else {
             setRun(false);
         }
-    }, [location.pathname, isAuthenticated]);
+    }, [location.pathname, isAuthenticated, userId]);
 
     const handleJoyrideCallback = (data: CallBackProps) => {
-        const { status } = data;
+        const { status, action } = data;
         const finishedStatuses: string[] = [STATUS.FINISHED, STATUS.SKIPPED];
 
-        if (finishedStatuses.includes(status)) {
+        if (finishedStatuses.includes(status) || action === ACTIONS.CLOSE) {
             setRun(false);
-            localStorage.setItem('hasSeenWalkthrough', 'true');
+            if (userId) {
+                localStorage.setItem(getStorageKey(userId), 'true');
+            }
         }
     };
 
     const restartWalkthrough = () => {
-        localStorage.removeItem('hasSeenWalkthrough');
+        if (userId) {
+            localStorage.removeItem(getStorageKey(userId));
+        }
+        localStorage.removeItem(LEGACY_STORAGE_KEY);
         setTourKey(prev => prev + 1);
         setRun(true);
     };

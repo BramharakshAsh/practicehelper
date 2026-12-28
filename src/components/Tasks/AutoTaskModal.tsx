@@ -3,6 +3,12 @@ import { useAuthStore } from '../../store/auth.store';
 import { X, Calendar, Building, Zap, AlertCircle, CheckCircle } from 'lucide-react';
 import { Client, Staff, ComplianceType, Task } from '../../types';
 import { clientsService } from '../../services/clients.service';
+import {
+  buildPeriodDescriptor,
+  clientHasWorkType as matchClientWorkType,
+  computeDueDateForPeriod,
+  MONTH_NAMES,
+} from '../../utils/compliance-schedule';
 
 interface AutoTaskModalProps {
   clients: Client[];
@@ -47,30 +53,8 @@ const AutoTaskModal: React.FC<AutoTaskModalProps> = ({
   const [executionMode, setExecutionMode] = useState<'immediate' | 'scheduled'>('immediate');
   const [scheduledDate, setScheduledDate] = useState(new Date().toISOString().split('T')[0]);
 
-  const clientHasWorkType = (client: Client, code: string): boolean => {
-    // If code is a Category (e.g., 'GST'), check if client has this category in work_types
-    const isCategory = complianceTypes.some(ct => ct.category === code);
-    if (isCategory) {
-      // Check if client has this category in their work_types
-      return client.work_types.some(wt =>
-        wt.toUpperCase() === code.toUpperCase() ||
-        wt.toLowerCase().replace(/\s+/g, '') === code.toLowerCase().replace(/\s+/g, '')
-      );
-    }
-
-    // For specific compliance codes (e.g., 'GSTR-1'), find the compliance type and check its category
-    const compliance = complianceTypes.find(ct => ct.code === code);
-    if (compliance) {
-      // Check if client's work_types includes this compliance's category
-      return client.work_types.some(wt =>
-        wt.toUpperCase() === compliance.category.toUpperCase() ||
-        wt.toLowerCase().replace(/\s+/g, '') === compliance.category.toLowerCase().replace(/\s+/g, '')
-      );
-    }
-
-    // Fallback: direct code match (case-insensitive)
-    return client.work_types.some(wt => wt.toUpperCase() === code.toUpperCase());
-  };
+  const clientHasWorkType = (client: Client, code: string): boolean =>
+    matchClientWorkType(client, code, complianceTypes);
 
   useEffect(() => {
     if (initialComplianceCode && initialComplianceCode !== 'ALL') {
@@ -88,14 +72,7 @@ const AutoTaskModal: React.FC<AutoTaskModalProps> = ({
     }
   }, [initialComplianceCode, clients, complianceTypes]);
 
-  const formatDateForInput = (year: number, month: number, day: number): string => {
-    const yyyy = year.toString();
-    const mm = (month + 1).toString().padStart(2, '0');
-    const dd = day.toString().padStart(2, '0');
-    return `${yyyy}-${mm}-${dd}`;
-  };
-
-  const months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+  const months = MONTH_NAMES;
 
   const getApplicableComplianceTypes = () => {
     if (initialComplianceCode && initialComplianceCode !== 'ALL') {
@@ -118,77 +95,21 @@ const AutoTaskModal: React.FC<AutoTaskModalProps> = ({
       const relations = await clientsService.getClientStaffRelations();
       const tasks: Omit<Task, 'id' | 'created_at' | 'updated_at'>[] = [];
       const applicableCompliances = getApplicableComplianceTypes();
-      const getPeriodText = () => {
-        if (selectedPeriod.type === 'manual') return ''; // No period for manual/as_needed tasks
-        if (selectedPeriod.type === 'month') return `${months[selectedPeriod.month - 1]} ${selectedPeriod.year}`;
-        if (selectedPeriod.type === 'quarter') return `Q${selectedPeriod.quarter} FY${selectedPeriod.year}-${(selectedPeriod.year + 1).toString().slice(2)}`;
-        if (selectedPeriod.type === 'year') return `FY ${selectedPeriod.year}-${(selectedPeriod.year + 1).toString().slice(2)}`;
-        return '';
-      };
-      const periodText = getPeriodText();
+      const periodDescriptor =
+        selectedPeriod.type === 'manual'
+          ? null
+          : buildPeriodDescriptor({
+              type: selectedPeriod.type,
+              month: selectedPeriod.month,
+              quarter: selectedPeriod.quarter as 1 | 2 | 3 | 4,
+              year: selectedPeriod.year,
+            });
+      const periodText = periodDescriptor?.label || '';
       const getDueDate = (compliance: ComplianceType) => {
-        const { frequency, due_day, code } = compliance;
-        const day = due_day || 20;
-
-        if (frequency === 'monthly' && selectedPeriod.type === 'month') {
-          const month = selectedPeriod.month - 1;
-          const year = selectedPeriod.year;
-          // Due date is in the following month
-          const nextMonth = month === 11 ? 0 : month + 1;
-          const nextYear = month === 11 ? year + 1 : year;
-          return formatDateForInput(nextYear, nextMonth, day);
-        } else if (frequency === 'quarterly' && selectedPeriod.type === 'quarter') {
-          const { quarter, year } = selectedPeriod;
-
-          let dueMonth: number;
-          let dueYear = year;
-          let dueDayToUse = day;
-
-          const isAdvanceTax = compliance.name.toLowerCase().includes('advance tax') || compliance.code === 'ADV_TAX' || compliance.code === 'ADVANCE_TAX';
-
-          if (isAdvanceTax) {
-            const advTaxMonths = [5, 8, 11, 2]; // June, Sept, Dec, March (0-indexed)
-            dueMonth = advTaxMonths[quarter - 1];
-            dueDayToUse = 15;
-
-            if (quarter === 4) {
-              dueYear = year + 1;
-            }
-          } else {
-            // TDS quarters: Q1(Apr-Jun), Q2(Jul-Sep), Q3(Oct-Dec), Q4(Jan-Mar)
-            // Due dates: Q1 due July 31, Q2 due Oct 31, Q3 due Jan 31, Q4 due May 31
-            const dueMonths = [6, 9, 0, 4]; // July, October, January, May (0-indexed)
-            dueMonth = dueMonths[quarter - 1];
-
-            // Calculate due year - Q3 and Q4 roll into next year
-            if (quarter === 3 || quarter === 4) {
-              dueYear = year + 1;
-            }
-          }
-
-          return formatDateForInput(dueYear, dueMonth, dueDayToUse);
-        } else if (frequency === 'yearly' && selectedPeriod.type === 'year') {
-          const { year } = selectedPeriod;
-          // For yearly returns, due date is typically in the following assessment year
-          let dueMonth = 6; // July (0-indexed)
-          const dueYear = year + 1;
-
-          // Special cases for different compliance types
-          if (code === 'TAX_AUDIT' || code === 'TAX-AUDIT' || code === 'AUDIT') {
-            dueMonth = 8; // September
-          } else if (code === '3CEB' || code === 'TP-AUDIT') {
-            dueMonth = 9; // October
-          } else if (code === 'ITR_AUDIT') {
-            dueMonth = 9; // October/November
-          } else if (code.startsWith('GSTR9')) {
-            dueMonth = 11; // December
-          }
-          return formatDateForInput(dueYear, dueMonth, day);
-        } else if (frequency === 'as_needed') {
-          // Use manual due date for 'as_needed' frequency
+        if (compliance.frequency === 'as_needed' || !periodDescriptor) {
           return manualDueDate;
         }
-        return new Date().toISOString().split('T')[0];
+        return computeDueDateForPeriod(compliance, periodDescriptor);
       };
       const clientsToProcess = selectedClients.length > 0 ? clients.filter(c => selectedClients.includes(c.id)) : clients;
       let randomCount = 0;
