@@ -102,7 +102,17 @@ const DashboardLayout: React.FC = () => {
                         to={item.to}
                         onClick={closeMobileMenu}
                         end={item.to === '/dashboard'} // Only exact match for dashboard
-                        data-walkthrough={item.to === '/dashboard/calendar' ? 'calendar-view' : item.to === '/dashboard/audits' ? 'audit-section' : item.to === '/dashboard/import' ? 'import-button' : undefined}
+                        data-walkthrough={
+                            item.to === '/dashboard/calendar'
+                                ? 'calendar-view'
+                                : item.to === '/dashboard/audits'
+                                    ? 'audit-section'
+                                    : item.to === '/dashboard/auto-tasks'
+                                        ? 'auto-tasks'
+                                        : item.to === '/dashboard/import'
+                                            ? 'import-button'
+                                            : undefined
+                        }
                         title={isSidebarCollapsed ? item.label : undefined}
                         className={({ isActive }) =>
                             `flex items-center ${isSidebarCollapsed ? 'justify-center px-1' : 'px-3'} py-2 text-sm font-medium rounded-lg transition-all mb-0.5 ${isActive

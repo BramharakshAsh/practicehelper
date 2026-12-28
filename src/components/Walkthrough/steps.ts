@@ -23,6 +23,11 @@ export const walkthroughSteps: Step[] = [
         placement: 'bottom',
     },
     {
+        target: '[data-walkthrough="auto-tasks"]',
+        content: 'Use Auto Tasks to generate compliance tasks in one click, or switch to the Recurring Rules tab to automatically create monthly, quarterly (including Advance Tax), and yearly tasks on schedule.',
+        placement: 'right',
+    },
+    {
         target: '[data-walkthrough="import-button"]',
         content: 'Save time by importing your existing clients and tasks using our CSV import tool.',
         placement: 'bottom',

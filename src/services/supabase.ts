@@ -162,7 +162,6 @@ export function forceAuthRecovery() {
 const APP_DATA_KEYS = [
     'firm-flow-timer-storage',
     'sidebar-collapsed',
-    'hasSeenWalkthrough',
 ];
 
 export function scheduleAppDataCleanup() {
