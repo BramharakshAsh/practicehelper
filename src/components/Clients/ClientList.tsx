@@ -1,26 +1,32 @@
 import React, { useState } from 'react';
 import { Plus, Search, Building, Phone, Mail, CreditCard as Edit, Eye, Filter, Trash2, Lock } from 'lucide-react';
-import { Client, ComplianceType, Staff } from '../../types';
+import { Client, ComplianceType, RecurringTaskRule, Staff } from '../../types';
 import ClientModal from './ClientModal';
+import RecurringEnrollmentModal from './RecurringEnrollmentModal';
 import { useAuthStore } from '../../store/auth.store';
 import { SubscriptionService } from '../../services/subscription.service';
+import { recurringTasksService } from '../../services/recurring-tasks.service';
 
 interface ClientListProps {
   clients: Client[];
   staff: Staff[];
   complianceTypes: ComplianceType[];
   onClientUpdate: (clientId: string, updates: Partial<Client>) => Promise<void>;
-  onClientCreate: (client: Omit<Client, 'id' | 'firm_id' | 'created_at' | 'updated_at'>) => Promise<void>;
+  onClientCreate: (client: Omit<Client, 'id' | 'firm_id' | 'created_at' | 'updated_at'>) => Promise<Client>;
   onClientDelete: (clientId: string) => Promise<void>;
 }
 
 const ClientList: React.FC<ClientListProps> = ({ clients, staff, complianceTypes, onClientUpdate, onClientCreate, onClientDelete }) => {
-  const { firm } = useAuthStore();
+  const { firm, user } = useAuthStore();
   const [searchTerm, setSearchTerm] = useState('');
   const [filterWorkType, setFilterWorkType] = useState('all');
   const [showModal, setShowModal] = useState(false);
   const [selectedClient, setSelectedClient] = useState<Client | null>(null);
   const [viewMode, setViewMode] = useState<'create' | 'edit' | 'view'>('create');
+  const [enrollPrompt, setEnrollPrompt] = useState<{
+    client: Client;
+    rules: RecurringTaskRule[];
+  } | null>(null);
 
   const canAdd = SubscriptionService.canAddClient(firm, clients.length);
   const limits = SubscriptionService.getLimits(firm);
@@ -233,11 +239,40 @@ const ClientList: React.FC<ClientListProps> = ({ clients, staff, complianceTypes
           onClose={closeModal}
           onSubmit={async (clientData) => {
             if (viewMode === 'create') {
-              await onClientCreate(clientData);
+              const createdClient = await onClientCreate(clientData);
+              closeModal();
+
+              // Prompt partner/manager to enroll the new client in matching recurring task rules
+              if (user && ['partner', 'manager'].includes(user.role)) {
+                try {
+                  const matchingRules = await recurringTasksService.getMatchingRulesForWorkTypes(
+                    createdClient.work_types || [],
+                    complianceTypes
+                  );
+                  if (matchingRules.length > 0) {
+                    setEnrollPrompt({ client: createdClient, rules: matchingRules });
+                  }
+                } catch (err) {
+                  // Do not block or fail client creation if recurring lookup fails
+                  console.error('[ClientList] Failed to check matching recurring rules:', err);
+                }
+              }
+              return;
             } else if (viewMode === 'edit' && selectedClient) {
               await onClientUpdate(selectedClient.id, clientData);
             }
             closeModal();
+          }}
+        />
+      )}
+
+      {enrollPrompt && (
+        <RecurringEnrollmentModal
+          client={enrollPrompt.client}
+          matchingRules={enrollPrompt.rules}
+          onClose={() => setEnrollPrompt(null)}
+          onConfirm={async (ruleIds) => {
+            await recurringTasksService.enrollClientInRules(enrollPrompt.client.id, ruleIds);
           }}
         />
       )}

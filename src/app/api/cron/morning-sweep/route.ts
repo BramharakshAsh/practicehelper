@@ -32,11 +32,11 @@ export async function GET(request: Request) {
         console.log(`[MORNING_SWEEP] Target 6 AM IST in UTC: ${today6AM_IST.toISOString()}`);
 
         // 1. Mark Unreported Tasks & Lockout Staff
-        // Tasks that are NOT filed_completed, and either have no last_closure_at or last_closure_at < 6 AM IST today
+        // Exclude both completed and scheduled tasks (not yet active)
         const { data: unreportedTasks, error: tasksError } = await supabaseAdmin
             .from('tasks')
             .select('id, staff_id')
-            .neq('status', 'filed_completed')
+            .not('status', 'in', '(filed_completed,scheduled)')
             .or(`last_closure_at.is.null,last_closure_at.lt.${today6AM_IST.toISOString()}`);
 
         if (tasksError) {
@@ -105,12 +105,12 @@ export async function GET(request: Request) {
         if (firms) {
             for (const firm of firms) {
                 try {
-                    // Fetch all active tasks for the firm
+                    // Fetch all active tasks for the firm (excluding completed & scheduled)
                     const { data: allActiveTasks } = await supabaseAdmin
                         .from('tasks')
                         .select('id, staff_id, status, is_unreported, due_date, status_updated_at')
                         .eq('firm_id', firm.id)
-                        .neq('status', 'filed_completed');
+                        .not('status', 'in', '(filed_completed,scheduled)');
 
                     const activeTasks = allActiveTasks || [];
                     const totalActive = activeTasks.length;

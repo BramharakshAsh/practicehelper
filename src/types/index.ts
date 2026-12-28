@@ -145,6 +145,8 @@ export interface Task {
   status_updated_at?: string;
   due_date_modifications?: number;
   completion_percentage?: number;
+  recurring_rule_id?: string;
+  recurring_period_key?: string;
   created_at: string;
   updated_at: string;
   assigned_by: string;
@@ -391,4 +393,63 @@ export interface Payment {
   notes?: string;
   created_at: string;
   invoice?: Invoice;
+}
+
+export type RecurringFrequency = 'monthly' | 'quarterly' | 'yearly';
+export type QuarterTriggerMode = 'post_quarter_end' | 'quarter_end_month';
+export type RecurringAssignmentMode = 'smart' | 'fixed_staff';
+
+export interface RecurringTaskRule {
+  id: string;
+  firm_id: string;
+  compliance_type_id?: string | null;
+  compliance_category?: string | null;
+  client_id?: string | null;
+  staff_id?: string | null;
+  assignment_mode: RecurringAssignmentMode;
+  title: string;
+  description?: string | null;
+  priority: 'low' | 'medium' | 'high';
+  frequency: RecurringFrequency;
+  execution_day: number;
+  execution_month?: number | null;
+  quarter_trigger_mode: QuarterTriggerMode;
+  due_days_offset: number;
+  start_date: string;
+  next_run_date: string;
+  last_generated_at?: string | null;
+  last_period_key?: string | null;
+  is_active: boolean;
+  created_by?: string | null;
+  created_at: string;
+  updated_at: string;
+  client_ids?: string[];
+  compliance_type?: Pick<ComplianceType, 'id' | 'name' | 'code' | 'category' | 'frequency' | 'due_day'> | null;
+  staff?: { id: string; full_name: string; email: string } | null;
+}
+
+export interface RecurringRuleRunDetails {
+  rule_id: string;
+  rule_title: string;
+  trigger: 'cron' | 'manual';
+  run_date: string;
+  period_key: string;
+  period_label: string;
+  clients_targeted: number;
+  tasks_created: number;
+  tasks_skipped_duplicate: number;
+  smart_assigned: number;
+  random_assigned: number;
+  fixed_assigned: number;
+  skipped_inactive_clients: number;
+  errors?: string[];
+}
+
+export interface RecurringRuleRunLog {
+  id: string;
+  firm_id: string;
+  type: string;
+  status: 'success' | 'partial' | 'failed';
+  details: RecurringRuleRunDetails;
+  created_at: string;
 }

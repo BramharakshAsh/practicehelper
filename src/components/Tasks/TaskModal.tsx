@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useAuthStore } from '../../store/auth.store';
 import { X, Calendar, User, Building, FileText } from 'lucide-react';
 import { Task, Staff, Client, ComplianceType } from '../../types';
+import { buildPeriodDescriptor, computeDueDateForPeriod } from '../../utils/compliance-schedule';
 
 interface TaskModalProps {
   staff: Staff[];
@@ -93,14 +94,6 @@ const TaskModal: React.FC<TaskModalProps> = ({
 
   const selectedCompliance = complianceTypes.find(ct => ct.id === formData.compliance_type_id);
 
-  // Helper function to format date without timezone issues
-  const formatDateForInput = (year: number, month: number, day: number): string => {
-    const yyyy = year.toString();
-    const mm = (month + 1).toString().padStart(2, '0');
-    const dd = day.toString().padStart(2, '0');
-    return `${yyyy}-${mm}-${dd}`;
-  };
-
   // Auto-calculate due date when compliance type or period changes
   useEffect(() => {
     if (!selectedCompliance || !selectedPeriod.type) return;
@@ -117,77 +110,14 @@ const TaskModal: React.FC<TaskModalProps> = ({
       return;
     }
 
-    const { frequency, due_day } = selectedCompliance;
-    let dueDateStr: string;
-    let periodText = '';
-
-    if (frequency === 'monthly' && selectedPeriod.type === 'month') {
-      const month = selectedPeriod.month - 1;
-      const year = selectedPeriod.year;
-      // Due date is in the following month
-      const nextMonth = month === 11 ? 0 : month + 1;
-      const nextYear = month === 11 ? year + 1 : year;
-      dueDateStr = formatDateForInput(nextYear, nextMonth, due_day);
-      periodText = new Date(year, month, 1).toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
-    } else if (frequency === 'quarterly' && selectedPeriod.type === 'quarter') {
-      const { quarter, year } = selectedPeriod;
-
-      let dueMonth: number;
-      let dueYear = year;
-      let dueDayToUse = due_day;
-
-      const isAdvanceTax = selectedCompliance.name.toLowerCase().includes('advance tax') || selectedCompliance.code === 'ADV_TAX' || selectedCompliance.code === 'ADVANCE_TAX';
-
-      if (isAdvanceTax) {
-        // Advance Tax quarters:
-        // Q1 (Apr-Jun) -> 15th Jun
-        // Q2 (Jul-Sep) -> 15th Sept
-        // Q3 (Oct-Dec) -> 15th Dec
-        // Q4 (Jan-Mar) -> 15th Mar (next year)
-        const advTaxMonths = [5, 8, 11, 2]; // June, Sept, Dec, March (0-indexed)
-        dueMonth = advTaxMonths[quarter - 1];
-        dueDayToUse = 15;
-
-        if (quarter === 4) {
-          dueYear = year + 1;
-        }
-      } else {
-        // TDS quarters: Q1(Apr-Jun), Q2(Jul-Sep), Q3(Oct-Dec), Q4(Jan-Mar)
-        // Due dates: Q1 due July 31, Q2 due Oct 31, Q3 due Jan 31, Q4 due May 31
-        const dueMonths = [6, 9, 0, 4]; // July, October, January, May (0-indexed)
-        dueMonth = dueMonths[quarter - 1];
-
-        // Calculate due year - Q3 and Q4 roll into next year
-        if (quarter === 3 || quarter === 4) {
-          dueYear = year + 1;
-        }
-      }
-
-      dueDateStr = formatDateForInput(dueYear, dueMonth, dueDayToUse);
-      periodText = `Q${quarter} FY${year}`;
-    } else if (frequency === 'yearly' && selectedPeriod.type === 'year') {
-      const { year } = selectedPeriod;
-      // For yearly returns, due date is typically in the following assessment year
-      // ITR for FY 2023-24 is due July 31, 2024
-      let dueMonth = 6; // July (0-indexed)
-      const dueYear = year + 1;
-
-      // Special cases for different compliance types
-      if (selectedCompliance.code === 'TAX_AUDIT' || selectedCompliance.code === 'TAX-AUDIT' || selectedCompliance.code === 'AUDIT' || selectedCompliance.code === 'STAT_AUDIT') {
-        dueMonth = 8; // September
-      } else if (selectedCompliance.code === '3CEB' || selectedCompliance.code === 'TP-AUDIT') {
-        dueMonth = 9; // October
-      } else if (selectedCompliance.code === 'ITR_AUDIT') {
-        dueMonth = 9; // October/November
-      } else if (selectedCompliance.code.startsWith('GSTR9')) {
-        dueMonth = 11; // December
-      }
-
-      dueDateStr = formatDateForInput(dueYear, dueMonth, due_day);
-      periodText = `FY ${year}-${(year + 1).toString().slice(2)}`;
-    } else {
-      return;
-    }
+    const periodDescriptor = buildPeriodDescriptor({
+      type: selectedPeriod.type as 'month' | 'quarter' | 'year',
+      month: selectedPeriod.month,
+      quarter: selectedPeriod.quarter as 1 | 2 | 3 | 4,
+      year: selectedPeriod.year,
+    });
+    const dueDateStr = computeDueDateForPeriod(selectedCompliance, periodDescriptor);
+    const periodText = periodDescriptor.label;
 
     setFormData(prev => ({
       ...prev,

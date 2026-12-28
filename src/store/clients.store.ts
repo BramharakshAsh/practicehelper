@@ -12,7 +12,7 @@ interface ClientsState {
 
   // Actions
   fetchClients: () => Promise<void>;
-  createClient: (client: Omit<Client, 'id' | 'firm_id' | 'created_at' | 'updated_at'>) => Promise<void>;
+  createClient: (client: Omit<Client, 'id' | 'firm_id' | 'created_at' | 'updated_at'>) => Promise<Client>;
   updateClient: (id: string, updates: Partial<Client>) => Promise<void>;
   deleteClient: (id: string) => Promise<void>;
   importClients: (clients: Omit<Client, 'id' | 'firm_id' | 'created_at' | 'updated_at'>[]) => Promise<{ success: number; failures: number; errors: string[] }>;
@@ -47,13 +47,14 @@ export const useClientsStore = create<ClientsState>((set) => ({
     devLog('[ClientsStore] createClient called');
     set({ isLoading: true, error: null });
 
-    await handleAsyncError(async () => {
+    return await handleAsyncError(async () => {
       const newClient = await clientsService.createClient(clientData);
       devLog('[ClientsStore] createClient success:', newClient.id);
       set(state => ({
         clients: [newClient, ...state.clients],
         isLoading: false
       }));
+      return newClient;
     }, 'Create client').catch((error) => {
       set({
         error: ErrorService.getErrorMessage(error),

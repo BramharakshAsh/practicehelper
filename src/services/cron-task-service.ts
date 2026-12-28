@@ -26,7 +26,7 @@ export class TaskSummaryService {
         staff:users!tasks_staff_id_fkey(full_name)
       `)
             .eq('staff_id', userId)
-            .neq('status', 'filed_completed');
+            .not('status', 'in', '(filed_completed,scheduled)');
 
         if (error) throw error;
 
@@ -47,7 +47,7 @@ export class TaskSummaryService {
         staff:users!tasks_staff_id_fkey(full_name)
       `)
             .eq('firm_id', firmId)
-            .neq('status', 'filed_completed');
+            .not('status', 'in', '(filed_completed,scheduled)');
 
         if (error) throw error;
 
@@ -68,7 +68,7 @@ export class TaskSummaryService {
         staff:users!tasks_staff_id_fkey(full_name)
       `)
             .eq('assigned_by', userId)
-            .neq('status', 'filed_completed');
+            .not('status', 'in', '(filed_completed,scheduled)');
 
         if (error) throw error;
 

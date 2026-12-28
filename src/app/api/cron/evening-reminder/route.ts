@@ -29,12 +29,11 @@ export async function GET(request: Request) {
         const today6AM = new Date(now);
         today6AM.setHours(6, 0, 0, 0);
 
-        // Fetch tasks that haven't been updated since 6 AM today and are not completed
-        // We only care about users who currently have such tasks.
+        // Fetch active tasks that haven't been updated since 6 AM today (exclude completed & scheduled)
         const { data: pendingTasks, error: tasksError } = await supabaseAdmin
             .from('tasks')
             .select('id, staff_id, title, client:clients(name)')
-            .neq('status', 'filed_completed')
+            .not('status', 'in', '(filed_completed,scheduled)')
             .not('staff_id', 'is', null)
             .or(`last_closure_at.is.null,last_closure_at.lt.${today6AM.toISOString()}`);
 
