@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useSettingsStore } from '../store/settings.store';
-import { Save, Building2, FileText, Check, CreditCard, Zap, ClipboardCheck, AlertTriangle } from 'lucide-react';
+import { Save, Building2, Check, CreditCard, Zap, ClipboardCheck, AlertTriangle } from 'lucide-react';
 import { useAuthStore } from '../store/auth.store';
 import { SubscriptionService } from '../services/subscription.service';
 import { authService } from '../services/auth.service';
@@ -10,6 +10,9 @@ import {
     MAX_LOCK_THRESHOLD,
     MIN_LOCK_THRESHOLD,
 } from '../utils/reporting-window';
+
+const INPUT_CLASS =
+    'w-full rounded-lg border border-gray-300 bg-white px-3.5 py-2.5 text-sm text-gray-900 placeholder:text-gray-400 shadow-sm transition-colors focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20 disabled:bg-gray-100 disabled:text-gray-500 disabled:cursor-not-allowed';
 
 const LimitCard = ({ label, limit, icon }: { label: string, limit: number, icon: React.ReactNode }) => (
     <div className="bg-white p-3 rounded-lg border border-gray-100 flex items-center justify-between">
@@ -46,10 +49,7 @@ const SettingsPage: React.FC = () => {
     const [gstin, setGstin] = useState('');
     const [pan, setPan] = useState('');
 
-    // Invoice Settings
-    const [prefix, setPrefix] = useState('INV-');
-    const [sequence, setSequence] = useState(1);
-    const [theme, setTheme] = useState<'classic' | 'modern' | 'minimal'>('modern');
+    const [saveMessage, setSaveMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
     // Daily Reporting Settings (Partner only)
     const [dailyReportingEnabled, setDailyReportingEnabled] = useState(true);
@@ -71,9 +71,6 @@ const SettingsPage: React.FC = () => {
             setAddress(settingsFirm.address || '');
             setGstin(settingsFirm.gstin || '');
             setPan(settingsFirm.pan || '');
-            setPrefix(settingsFirm.invoice_prefix || 'INV-');
-            setSequence(settingsFirm.invoice_sequence || 1);
-            setTheme(settingsFirm.invoice_theme || 'modern');
             setDailyReportingEnabled(settingsFirm.daily_reporting_enabled !== false);
             setUnreportedLockThreshold(
                 settingsFirm.unreported_days_lock_threshold ?? DEFAULT_UNREPORTED_LOCK_THRESHOLD
@@ -85,6 +82,7 @@ const SettingsPage: React.FC = () => {
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
         setReportingError(null);
+        setSaveMessage(null);
 
         if (isPartner) {
             if (
@@ -108,18 +106,16 @@ const SettingsPage: React.FC = () => {
                 address,
                 gstin,
                 pan,
-                invoice_prefix: prefix,
-                invoice_sequence: sequence,
-                invoice_theme: theme
             });
 
             if (isPartner) {
                 await updateReportingSettings(dailyReportingEnabled, unreportedLockThreshold);
             }
 
-            alert('Settings saved successfully!');
+            setSaveMessage({ type: 'success', text: 'Settings saved successfully!' });
         } catch (error) {
-            alert('Failed to save settings.');
+            console.error('Failed to save settings:', error);
+            setSaveMessage({ type: 'error', text: 'Failed to save settings. Please try again.' });
         }
     };
 
@@ -130,183 +126,92 @@ const SettingsPage: React.FC = () => {
             <form onSubmit={handleSubmit} className="space-y-6">
 
                 {/* Firm Profile Section */}
-                <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-6">
-                    <div className="flex items-center space-x-2 mb-6">
+                <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-6">
+                    <div className="flex items-center space-x-2 mb-6 pb-4 border-b border-gray-100">
                         <Building2 className="h-5 w-5 text-blue-600" />
                         <h2 className="text-lg font-bold text-gray-900">Firm Profile</h2>
                     </div>
 
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
                         <div>
-                            <label className="block text-sm font-medium text-gray-700 mb-1">Firm Name</label>
+                            <label className="block text-sm font-medium text-gray-700 mb-1.5">Firm Name</label>
                             <input
                                 type="text"
                                 value={name}
                                 onChange={(e) => setName(e.target.value)}
-                                className="w-full rounded-lg border-gray-300 focus:ring-blue-500"
+                                placeholder="e.g., Sharma & Associates LLP"
+                                className={INPUT_CLASS}
                             />
                         </div>
                         <div>
-                            <label className="block text-sm font-medium text-gray-700 mb-1">Email</label>
+                            <label className="block text-sm font-medium text-gray-700 mb-1.5">Email</label>
                             <input
                                 type="email"
                                 value={email}
                                 onChange={(e) => setEmail(e.target.value)}
-                                className="w-full rounded-lg border-gray-300 focus:ring-blue-500"
+                                placeholder="contact@yourfirm.com"
+                                className={INPUT_CLASS}
                             />
                         </div>
                         <div>
-                            <label className="block text-sm font-medium text-gray-700 mb-1">Phone</label>
+                            <label className="block text-sm font-medium text-gray-700 mb-1.5">Phone</label>
                             <input
                                 type="text"
                                 value={phone}
                                 onChange={(e) => setPhone(e.target.value)}
-                                className="w-full rounded-lg border-gray-300 focus:ring-blue-500"
+                                placeholder="+91 98765 43210"
+                                className={INPUT_CLASS}
                             />
                         </div>
                         <div>
-                            <label className="block text-sm font-medium text-gray-700 mb-1">Website</label>
+                            <label className="block text-sm font-medium text-gray-700 mb-1.5">Website</label>
                             <input
                                 type="text"
                                 value={website}
                                 onChange={(e) => setWebsite(e.target.value)}
-                                className="w-full rounded-lg border-gray-300 focus:ring-blue-500"
+                                placeholder="https://yourfirm.com"
+                                className={INPUT_CLASS}
                             />
                         </div>
                         <div className="md:col-span-2">
-                            <label className="block text-sm font-medium text-gray-700 mb-1">Address</label>
+                            <label className="block text-sm font-medium text-gray-700 mb-1.5">Address</label>
                             <textarea
                                 value={address}
                                 onChange={(e) => setAddress(e.target.value)}
                                 rows={3}
-                                className="w-full rounded-lg border-gray-300 focus:ring-blue-500"
+                                placeholder="Registered office address"
+                                className={INPUT_CLASS}
                             />
                         </div>
                         <div>
-                            <label className="block text-sm font-medium text-gray-700 mb-1">GSTIN</label>
+                            <label className="block text-sm font-medium text-gray-700 mb-1.5">GSTIN</label>
                             <input
                                 type="text"
                                 value={gstin}
                                 onChange={(e) => setGstin(e.target.value)}
-                                className="w-full rounded-lg border-gray-300 focus:ring-blue-500"
+                                placeholder="22AAAAA0000A1Z5"
+                                className={`${INPUT_CLASS} uppercase`}
                             />
                         </div>
                         <div>
-                            <label className="block text-sm font-medium text-gray-700 mb-1">PAN</label>
+                            <label className="block text-sm font-medium text-gray-700 mb-1.5">PAN</label>
                             <input
                                 type="text"
                                 value={pan}
                                 onChange={(e) => setPan(e.target.value)}
-                                className="w-full rounded-lg border-gray-300 focus:ring-blue-500"
+                                placeholder="ABCDE1234F"
+                                className={`${INPUT_CLASS} uppercase`}
                             />
                         </div>
                     </div>
                 </div>
 
-                {/* Invoice Settings Section */}
-                <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-6">
-                    <div className="flex items-center space-x-2 mb-6">
-                        <FileText className="h-5 w-5 text-blue-600" />
-                        <h2 className="text-lg font-bold text-gray-900">Invoice Settings</h2>
-                    </div>
-
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mb-8">
-                        <div>
-                            <label className="block text-sm font-medium text-gray-700 mb-1">Invoice Prefix</label>
-                            <input
-                                type="text"
-                                value={prefix}
-                                onChange={(e) => setPrefix(e.target.value)}
-                                className="w-full rounded-lg border-gray-300 focus:ring-blue-500"
-                                placeholder="INV-"
-                            />
-                        </div>
-                        <div>
-                            <label className="block text-sm font-medium text-gray-700 mb-1">Next Sequence Number</label>
-                            <input
-                                type="number"
-                                value={sequence}
-                                onChange={(e) => setSequence(parseInt(e.target.value))}
-                                className="w-full rounded-lg border-gray-300 focus:ring-blue-500"
-                            />
-                            <p className="text-xs text-gray-500 mt-1">Next invoice will be: {prefix}{sequence}</p>
-                        </div>
-                    </div>
-
-                    {/* Visual Themes */}
-                    <div>
-                        <label className="block text-sm font-medium text-gray-700 mb-3">Invoice Template Theme</label>
-                        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                            {/* Modern Theme Card */}
-                            <div
-                                onClick={() => setTheme('modern')}
-                                className={`cursor-pointer border-2 rounded-xl p-4 transition-all ${theme === 'modern' ? 'border-blue-600 bg-blue-50' : 'border-gray-200 hover:border-gray-300'}`}
-                            >
-                                <div className="h-32 bg-white border border-gray-200 rounded-lg mb-3 overflow-hidden relative">
-                                    <div className="h-8 bg-blue-600 w-full mb-2"></div>
-                                    <div className="px-2 space-y-1">
-                                        <div className="h-2 w-1/3 bg-gray-200 rounded"></div>
-                                        <div className="h-2 w-1/4 bg-gray-100 rounded"></div>
-                                        <div className="h-10 w-full border border-gray-100 mt-2 rounded flex items-center justify-center text-[8px] text-gray-400">Items Table</div>
-                                    </div>
-                                    {theme === 'modern' && (
-                                        <div className="absolute top-2 right-2 bg-blue-600 text-white rounded-full p-1">
-                                            <Check className="h-3 w-3" />
-                                        </div>
-                                    )}
-                                </div>
-                                <h3 className="font-bold text-gray-900 text-center">Modern</h3>
-                                <p className="text-xs text-gray-500 text-center">Professional header, clean layout.</p>
-                            </div>
-
-                            {/* Classic Theme Card */}
-                            <div
-                                onClick={() => setTheme('classic')}
-                                className={`cursor-pointer border-2 rounded-xl p-4 transition-all ${theme === 'classic' ? 'border-blue-600 bg-blue-50' : 'border-gray-200 hover:border-gray-300'}`}
-                            >
-                                <div className="h-32 bg-white border border-gray-200 rounded-lg mb-3 overflow-hidden relative p-2">
-                                    <div className="flex justify-between mb-2">
-                                        <div className="h-4 w-10 bg-gray-300 rounded"></div>
-                                        <div className="h-4 w-10 bg-gray-200 rounded"></div>
-                                    </div>
-                                    <div className="h-1 w-full bg-gray-300 mb-2"></div>
-                                    <div className="h-10 w-full border border-gray-300 mt-2 flex items-center justify-center text-[8px] text-gray-400">Grid Table</div>
-                                    {theme === 'classic' && (
-                                        <div className="absolute top-2 right-2 bg-blue-600 text-white rounded-full p-1">
-                                            <Check className="h-3 w-3" />
-                                        </div>
-                                    )}
-                                </div>
-                                <h3 className="font-bold text-gray-900 text-center">Classic</h3>
-                                <p className="text-xs text-gray-500 text-center">Traditional grid lines, formal look.</p>
-                            </div>
-
-                            {/* Minimal Theme Card */}
-                            <div
-                                onClick={() => setTheme('minimal')}
-                                className={`cursor-pointer border-2 rounded-xl p-4 transition-all ${theme === 'minimal' ? 'border-blue-600 bg-blue-50' : 'border-gray-200 hover:border-gray-300'}`}
-                            >
-                                <div className="h-32 bg-white border border-gray-200 rounded-lg mb-3 overflow-hidden relative p-3">
-                                    <div className="h-4 w-10 bg-gray-800 rounded mb-4"></div>
-                                    <div className="h-2 w-full bg-gray-100 rounded mb-1"></div>
-                                    <div className="h-2 w-full bg-gray-100 rounded mb-1"></div>
-                                    {theme === 'minimal' && (
-                                        <div className="absolute top-2 right-2 bg-blue-600 text-white rounded-full p-1">
-                                            <Check className="h-3 w-3" />
-                                        </div>
-                                    )}
-                                </div>
-                                <h3 className="font-bold text-gray-900 text-center">Minimal</h3>
-                                <p className="text-xs text-gray-500 text-center">Simple, lots of whitespace.</p>
-                            </div>
-                        </div>
-                    </div>
-                </div>
+                {/* [HIDDEN TEMPORARILY] Invoice Settings section removed from UI until invoicing is enabled */}
 
                 {/* Daily Task Reporting Settings (Partner Only) */}
                 {isPartner && (
-                    <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-6">
-                        <div className="flex items-center space-x-2 mb-6">
+                    <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-6">
+                        <div className="flex items-center space-x-2 mb-6 pb-4 border-b border-gray-100">
                             <ClipboardCheck className="h-5 w-5 text-orange-600" />
                             <h2 className="text-lg font-bold text-gray-900">Daily Task Reporting</h2>
                         </div>
@@ -371,7 +276,7 @@ const SettingsPage: React.FC = () => {
                                         setUnreportedLockThreshold(Number.isNaN(parsed) ? 0 : parsed);
                                         setReportingError(null);
                                     }}
-                                    className="w-full max-w-xs rounded-lg border-gray-300 focus:ring-blue-500 disabled:bg-gray-100 disabled:cursor-not-allowed"
+                                    className={`${INPUT_CLASS} max-w-xs`}
                                 />
                                 <p className="text-xs text-gray-500 mt-1">
                                     Staff accounts are automatically locked once their missed reporting days reach {unreportedLockThreshold || MIN_LOCK_THRESHOLD}. Allowed range: {MIN_LOCK_THRESHOLD}–{MAX_LOCK_THRESHOLD} days.
@@ -515,6 +420,18 @@ const SettingsPage: React.FC = () => {
                         </div>
                     </div>
                 </div>
+
+                {saveMessage && (
+                    <div
+                        className={`rounded-lg px-4 py-3 text-sm font-medium border ${
+                            saveMessage.type === 'success'
+                                ? 'bg-green-50 border-green-200 text-green-800'
+                                : 'bg-red-50 border-red-200 text-red-700'
+                        }`}
+                    >
+                        {saveMessage.text}
+                    </div>
+                )}
 
                 <div className="flex justify-end">
                     <button
