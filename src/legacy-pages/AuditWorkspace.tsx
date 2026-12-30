@@ -3,6 +3,7 @@ import { useParams, useNavigate } from 'react-router-dom';
 import { auditManagementService } from '../services/audit-management.service';
 import { staffService } from '../services/staff.service';
 import { AuditPlan, AuditChecklistItem, Staff } from '../types';
+import SaveAuditTemplateModal from '../components/Audits/SaveAuditTemplateModal';
 import {
     ChevronRight, ChevronDown, Plus, Trash2, CheckCircle2,
     Circle, User, Calendar as CalendarIcon, ArrowLeft,
@@ -17,6 +18,8 @@ const AuditWorkspace: React.FC = () => {
     const [staffList, setStaffList] = useState<Staff[]>([]);
     const [loading, setLoading] = useState(true);
     const [expanded, setExpanded] = useState<Set<string>>(new Set());
+    const [showSaveTemplateModal, setShowSaveTemplateModal] = useState(false);
+    const [templateSavedMessage, setTemplateSavedMessage] = useState<string | null>(null);
 
     useEffect(() => {
         if (id) {
@@ -229,24 +232,10 @@ const AuditWorkspace: React.FC = () => {
         );
     };
 
-    const handleSaveAsTemplate = async () => {
-        if (!id || !audit) return;
-
-        const name = prompt('Enter a name for this template:', `Template from ${audit.title}`);
-        if (!name) return;
-
-        const description = prompt('Enter a description (optional):', `Created from audit ${audit.client?.name} on ${new Date().toLocaleDateString()}`);
-
-        try {
-            setLoading(true); // Re-use loading state or add a specific one
-            await auditManagementService.createTemplateFromAudit(id, name, description || '');
-            alert('Template saved successfully!');
-        } catch (error) {
-            console.error('Failed to save template', error);
-            alert('Error saving template');
-        } finally {
-            setLoading(false);
-        }
+    const handleSaveAsTemplate = async (name: string, description: string) => {
+        if (!id) return;
+        await auditManagementService.createTemplateFromAudit(id, name, description);
+        setTemplateSavedMessage(`Template "${name}" saved and is now available when starting new audits.`);
     };
 
     if (loading) return <div className="p-12 text-center animate-pulse">Loading Audit Workspace...</div>;
@@ -288,7 +277,10 @@ const AuditWorkspace: React.FC = () => {
                     </div>
                     <div className="flex space-x-2">
                         <button
-                            onClick={handleSaveAsTemplate}
+                            onClick={() => {
+                                setTemplateSavedMessage(null);
+                                setShowSaveTemplateModal(true);
+                            }}
                             className="flex items-center px-4 py-2.5 bg-white border border-gray-200 text-gray-700 rounded-lg hover:bg-gray-50 transition-all text-sm font-bold shadow-sm"
                         >
                             <ListTodo className="h-4 w-4 mr-2" />
@@ -304,6 +296,19 @@ const AuditWorkspace: React.FC = () => {
                     </div>
                 </div>
             </div>
+
+            {templateSavedMessage && (
+                <div className="bg-green-50 border-b border-green-200 px-6 py-2.5 text-xs font-medium text-green-800 flex items-center justify-between">
+                    <span>{templateSavedMessage}</span>
+                    <button
+                        type="button"
+                        onClick={() => setTemplateSavedMessage(null)}
+                        className="text-green-700 hover:underline font-semibold"
+                    >
+                        Dismiss
+                    </button>
+                </div>
+            )}
 
             {/* Main Checklist Editor */}
             <div className="flex-1 overflow-y-auto bg-gray-50/50">
@@ -359,6 +364,15 @@ const AuditWorkspace: React.FC = () => {
                     <span className="text-green-600">Sync Live</span>
                 </div>
             </div>
+
+            {showSaveTemplateModal && (
+                <SaveAuditTemplateModal
+                    defaultName={`Template from ${audit.title}`}
+                    defaultDescription={`Created from audit ${audit.client?.name || ''} on ${new Date().toLocaleDateString('en-IN')}`}
+                    onSave={handleSaveAsTemplate}
+                    onClose={() => setShowSaveTemplateModal(false)}
+                />
+            )}
         </div>
     );
 };

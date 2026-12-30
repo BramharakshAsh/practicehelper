@@ -161,7 +161,13 @@ class AuditManagementService {
     async getTemplates(): Promise<AuditPlanTemplate[]> {
         const firmId = useAuthStore.getState().user?.firm_id;
 
-        let query = supabase.from('audit_plan_templates').select('*');
+        let query = supabase
+            .from('audit_plan_templates')
+            .select(`
+                *,
+                items_count:audit_template_items(count)
+            `)
+            .eq('is_active', true);
 
         if (firmId) {
             query = query.or(`firm_id.is.null,firm_id.eq.${firmId}`);
@@ -172,7 +178,37 @@ class AuditManagementService {
         const { data, error } = await query.order('name', { ascending: true });
 
         if (error) throw error;
-        return data || [];
+
+        return ((data || []) as Array<AuditPlanTemplate & { items_count?: { count: number }[] | number }>).map(row => ({
+            ...row,
+            items_count: Array.isArray(row.items_count)
+                ? (row.items_count[0]?.count ?? 0)
+                : typeof row.items_count === 'number'
+                    ? row.items_count
+                    : 0,
+        }));
+    }
+
+    async deleteTemplate(templateId: string): Promise<void> {
+        const user = useAuthStore.getState().user;
+        if (!user?.firm_id) throw new Error('User not authenticated');
+        if (user.role !== 'partner' && user.role !== 'manager') {
+            throw new Error('Only partners and managers can delete audit templates.');
+        }
+
+        // Guard against deleting global system presets (firm_id IS NULL)
+        const { data, error } = await supabase
+            .from('audit_plan_templates')
+            .delete()
+            .eq('id', templateId)
+            .eq('firm_id', user.firm_id)
+            .select('id')
+            .maybeSingle();
+
+        if (error) throw error;
+        if (!data) {
+            throw new Error('Template not found or cannot be deleted.');
+        }
     }
 
     async createAuditFromTemplate(templateId: string, auditId: string): Promise<void> {
@@ -203,7 +239,7 @@ class AuditManagementService {
             }
         });
 
-        // 3. Recursive insertion function
+        // 3. Recursive insertion function (surface failures instead of silently creating partial checklists)
         const insertNode = async (node: any, parentId: string | null = null) => {
             const { data: newItem, error: insertError } = await supabase
                 .from('audit_checklist_items')
@@ -219,8 +255,8 @@ class AuditManagementService {
                 .single();
 
             if (insertError) {
-                console.error('Failed to insert template item', insertError);
-                return;
+                devError('[AuditService] Failed to insert template item', insertError);
+                throw new Error(`Failed to apply template item "${node.title}": ${insertError.message}`);
             }
 
             // Insert children in parallel
@@ -282,7 +318,7 @@ class AuditManagementService {
         // 2. Fetch existing checklist items
         const checklistItems = await this.getAuditChecklist(auditId);
 
-        // 3. Helper to recursively insert items
+        // 3. Helper to recursively insert items (surface failures and roll back template on error)
         const insertItems = async (items: AuditChecklistItem[], parentId: string | null = null) => {
             for (const item of items) {
                 const { data: newItem, error: itemError } = await supabase
@@ -298,8 +334,8 @@ class AuditManagementService {
                     .single();
 
                 if (itemError) {
-                    console.error('Failed to save template item', itemError);
-                    continue; // Skip failed items but try to continue
+                    devError('[AuditService] Failed to save template item', itemError);
+                    throw new Error(`Failed to save template item "${item.title}": ${itemError.message}`);
                 }
 
                 if (item.children && item.children.length > 0) {
@@ -308,7 +344,17 @@ class AuditManagementService {
             }
         };
 
-        await insertItems(checklistItems);
+        try {
+            await insertItems(checklistItems);
+        } catch (err) {
+            // Best-effort cleanup so failed saves don't leave broken empty templates
+            await supabase
+                .from('audit_plan_templates')
+                .delete()
+                .eq('id', template.id)
+                .eq('firm_id', firmId);
+            throw err;
+        }
 
         return template.id;
     }

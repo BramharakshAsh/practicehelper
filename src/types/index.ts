@@ -293,10 +293,11 @@ export interface AuditChecklistItem {
 
 export interface AuditPlanTemplate {
   id: string;
-  firm_id?: string;
+  firm_id?: string | null;
   name: string;
   description?: string;
   is_active: boolean;
+  items_count?: number;
   created_at: string;
   updated_at: string;
 }

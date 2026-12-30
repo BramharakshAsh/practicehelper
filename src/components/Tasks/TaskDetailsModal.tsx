@@ -2,8 +2,9 @@ import React from 'react';
 import { X, Calendar, User, Building, FileText, ExternalLink, CheckSquare, Plus, Paperclip, Clock, Play } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { auditManagementService } from '../../services/audit-management.service';
+import { SubscriptionService } from '../../services/subscription.service';
 import { tasksService } from '../../services/tasks.service';
-import { Task, Document, UserRole } from '../../types';
+import { AuditPlanTemplate, Task, Document, UserRole } from '../../types';
 import { useAuthStore } from '../../store/auth.store';
 import TaskComments from './TaskComments';
 import { useDocuments } from '../../store/documents.store';
@@ -11,6 +12,7 @@ import { useTimeEntriesStore } from '../../store/time-entries.store';
 import { formatDate } from '../../utils/date.utils';
 import DocumentList from '../Documents/DocumentList';
 import DocumentUploadModal from '../Documents/DocumentUploadModal';
+import AuditTemplatePickerModal from '../Audits/AuditTemplatePickerModal';
 
 interface TaskDetailsModalProps {
     task: Task;
@@ -36,6 +38,12 @@ const TaskDetailsModal: React.FC<TaskDetailsModalProps> = ({ task, onClose, onSt
     const [showUploadModal, setShowUploadModal] = React.useState(false);
     const [taskDocuments, setTaskDocuments] = React.useState<Document[]>([]);
     const [localCompletion, setLocalCompletion] = React.useState(task.completion_percentage || 0);
+    const [showAuditTemplateModal, setShowAuditTemplateModal] = React.useState(false);
+    const [auditTemplates, setAuditTemplates] = React.useState<AuditPlanTemplate[]>([]);
+    const [isLoadingAuditTemplates, setIsLoadingAuditTemplates] = React.useState(false);
+    const [isCreatingAudit, setIsCreatingAudit] = React.useState(false);
+    const [auditLimitReached, setAuditLimitReached] = React.useState(false);
+    const [auditError, setAuditError] = React.useState<string | null>(null);
 
     // Initial sync from props
     React.useEffect(() => {
@@ -66,48 +74,81 @@ const TaskDetailsModal: React.FC<TaskDetailsModalProps> = ({ task, onClose, onSt
         if (task.audit_id) {
             navigate(`/dashboard/audits/${task.audit_id}`);
             onClose();
-        } else {
-            if (window.confirm('Initialize a dedicated Audit Workspace for this task?')) {
-                try {
-                    // Fetch templates first
-                    const templates = await auditManagementService.getTemplates();
-                    let selectedTemplateId = '';
-
-                    if (templates.length > 0) {
-                        const statutoryTemplate = templates.find(t => t.name.includes('Statutory Audit'));
-                        selectedTemplateId = statutoryTemplate ? statutoryTemplate.id : templates[0].id;
-
-                        if (!window.confirm(`Found template: "${templates.find(t => t.id === selectedTemplateId)?.name}". Would you like to apply it to the new audit?`)) {
-                            selectedTemplateId = '';
-                        }
-                    }
-
-                    const newAudit = await auditManagementService.createAuditPlan({
-                        client_id: task.client_id,
-                        lead_staff_id: task.staff_id,
-                        title: `Audit: ${task.title}`,
-                        status: 'active',
-                        start_date: new Date().toISOString().split('T')[0]
-                    });
-
-                    if (onUpdateTask) {
-                        await onUpdateTask(task.id, { audit_id: newAudit.id });
-                    } else {
-                        await tasksService.updateTask(task.id, { audit_id: newAudit.id });
-                    }
-
-                    if (selectedTemplateId) {
-                        await auditManagementService.createAuditFromTemplate(selectedTemplateId, newAudit.id);
-                    }
-
-                    navigate(`/dashboard/audits/${newAudit.id}`);
-                    onClose();
-                } catch (error) {
-                    console.error('Failed to initialize audit', error);
-                    alert('Error creating audit workspace');
-                }
-            }
+            return;
         }
+
+        // Paint the modal immediately (non-blocking click handler -> sub-16ms INP)
+        setAuditError(null);
+        setAuditLimitReached(false);
+        setShowAuditTemplateModal(true);
+        setIsLoadingAuditTemplates(true);
+
+        const currentFirm = useAuthStore.getState().firm;
+        const maxAuditsPerMonth = SubscriptionService.getLimits(currentFirm).maxAuditsPerMonth;
+        const needsCountCheck = Boolean(currentFirm && maxAuditsPerMonth !== Infinity);
+
+        try {
+            // Run monthly limit check and template fetch in parallel; skip count query on Growth tier
+            const [monthlyCount, fetchedTemplates] = await Promise.all([
+                needsCountCheck && currentFirm
+                    ? SubscriptionService.getMonthlyAuditCount(currentFirm.id)
+                    : Promise.resolve(0),
+                auditManagementService.getTemplates(),
+            ]);
+
+            if (needsCountCheck && !SubscriptionService.canCreateAudit(currentFirm, monthlyCount)) {
+                setAuditLimitReached(true);
+                setAuditError(
+                    `Monthly audit creation limit reached (${monthlyCount}/${maxAuditsPerMonth}). Please upgrade to Growth.`
+                );
+                return;
+            }
+
+            setAuditTemplates(fetchedTemplates);
+        } catch (err) {
+            console.error('Failed to load audit templates', err);
+            setAuditError('Failed to load saved audit templates. You can still continue without a template.');
+        } finally {
+            setIsLoadingAuditTemplates(false);
+        }
+    };
+
+    const handleConfirmInitializeAudit = async (templateId: string | null) => {
+        setIsCreatingAudit(true);
+        setAuditError(null);
+        try {
+            const newAudit = await auditManagementService.createAuditPlan({
+                client_id: task.client_id,
+                lead_staff_id: task.staff_id,
+                title: `Audit: ${task.title}`,
+                status: 'active',
+                start_date: new Date().toISOString().split('T')[0]
+            });
+
+            if (onUpdateTask) {
+                await onUpdateTask(task.id, { audit_id: newAudit.id });
+            } else {
+                await tasksService.updateTask(task.id, { audit_id: newAudit.id });
+            }
+
+            if (templateId) {
+                await auditManagementService.createAuditFromTemplate(templateId, newAudit.id);
+            }
+
+            setShowAuditTemplateModal(false);
+            navigate(`/dashboard/audits/${newAudit.id}`);
+            onClose();
+        } catch (err) {
+            console.error('Failed to initialize audit', err);
+            setAuditError(err instanceof Error ? err.message : 'Error creating audit workspace.');
+        } finally {
+            setIsCreatingAudit(false);
+        }
+    };
+
+    const handleDeleteAuditTemplate = async (templateId: string) => {
+        await auditManagementService.deleteTemplate(templateId);
+        setAuditTemplates(prev => prev.filter(t => t.id !== templateId));
     };
     const getPriorityColor = (priority: Task['priority']) => {
         switch (priority) {
@@ -413,6 +454,11 @@ const TaskDetailsModal: React.FC<TaskDetailsModalProps> = ({ task, onClose, onSt
                                 </div>
 
                                 <div className="pt-4 mt-4 border-t border-gray-100">
+                                    {auditError && !showAuditTemplateModal && (
+                                        <div className="mb-3 p-2.5 bg-red-50 border border-red-200 rounded-lg text-xs text-red-700 font-medium">
+                                            {auditError}
+                                        </div>
+                                    )}
                                     <button
                                         onClick={handleOpenAudit}
                                         className="w-full flex items-center justify-center px-4 py-3 bg-indigo-600 text-white rounded-xl hover:bg-indigo-700 transition-all font-bold shadow-indigo-100 shadow-lg active:scale-[0.98]"
@@ -441,6 +487,24 @@ const TaskDetailsModal: React.FC<TaskDetailsModalProps> = ({ task, onClose, onSt
                         onUpload={uploadDocument}
                         preselectedClientId={task.client_id}
                         preselectedTaskId={task.id}
+                    />
+                )}
+
+                {showAuditTemplateModal && (
+                    <AuditTemplatePickerModal
+                        taskTitle={task.title}
+                        templates={auditTemplates}
+                        isLoadingTemplates={isLoadingAuditTemplates}
+                        isCreating={isCreatingAudit}
+                        limitReached={auditLimitReached}
+                        error={auditError}
+                        onSelect={handleConfirmInitializeAudit}
+                        onDeleteTemplate={handleDeleteAuditTemplate}
+                        onClose={() => {
+                            setShowAuditTemplateModal(false);
+                            setAuditLimitReached(false);
+                            setAuditError(null);
+                        }}
                     />
                 )}
 
