@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { Firm } from '../types';
 import { settingsService } from '../services/settings.service';
+import { useAuthStore } from './auth.store';
 
 interface SettingsState {
     firm: Firm | null;
@@ -10,6 +11,10 @@ interface SettingsState {
 
     fetchFirmProfile: () => Promise<void>;
     updateFirmProfile: (updates: Partial<Firm>) => Promise<void>;
+    updateReportingSettings: (
+        dailyReportingEnabled: boolean,
+        unreportedDaysLockThreshold: number
+    ) => Promise<void>;
 }
 
 export const useSettingsStore = create<SettingsState>((set) => ({
@@ -33,9 +38,25 @@ export const useSettingsStore = create<SettingsState>((set) => ({
         try {
             const firm = await settingsService.updateFirmProfile(updates);
             set({ firm, isLoading: false });
+            useAuthStore.getState().setFirm(firm);
         } catch (error: any) {
             set({ error: error.message, isLoading: false });
             throw error;
         }
-    }
+    },
+
+    updateReportingSettings: async (dailyReportingEnabled, unreportedDaysLockThreshold) => {
+        set({ isLoading: true, error: null });
+        try {
+            const firm = await settingsService.updateReportingSettings(
+                dailyReportingEnabled,
+                unreportedDaysLockThreshold
+            );
+            set({ firm, isLoading: false });
+            useAuthStore.getState().setFirm(firm);
+        } catch (error: any) {
+            set({ error: error.message, isLoading: false });
+            throw error;
+        }
+    },
 }));

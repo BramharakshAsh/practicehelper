@@ -1,10 +1,23 @@
 import { NextResponse } from 'next/server';
 import { supabaseAdmin } from '../../../../lib/cron-supabase';
+import { calculateLiveHealthScore, HealthScoreTask } from '../../../../utils/healthScore';
+import {
+    DEFAULT_REPORTING_TIMEZONE,
+    DEFAULT_UNREPORTED_LOCK_THRESHOLD,
+    getReportingWindow,
+} from '../../../../utils/reporting-window';
 
 const CRON_SECRET = process.env.CRON_SECRET;
 
 export const maxDuration = 60;
 export const dynamic = 'force-dynamic';
+
+interface SweepFirmRow {
+    id: string;
+    timezone?: string | null;
+    daily_reporting_enabled?: boolean | null;
+    unreported_days_lock_threshold?: number | null;
+}
 
 export async function GET(request: Request) {
     if (CRON_SECRET) {
@@ -15,238 +28,259 @@ export async function GET(request: Request) {
     }
 
     try {
-        console.log(`[MORNING_SWEEP] Starting execution at ${new Date().toISOString()}`);
-
         const now = new Date();
+        console.log(`[MORNING_SWEEP] Starting execution at ${now.toISOString()}`);
 
-        // Target 6 AM IST => 00:30 UTC
-        const today6AM_IST = new Date(now);
-        today6AM_IST.setUTCHours(0, 30, 0, 0);
+        const { data: firms, error: firmsError } = await supabaseAdmin
+            .from('firms')
+            .select('id, timezone, daily_reporting_enabled, unreported_days_lock_threshold')
+            .eq('is_active', true);
 
-        // If cron runs at e.g. 05:00 UTC, today6AM_IST is 00:30 UTC today.
-        // If cron runs at e.g. 00:00 UTC, today6AM_IST is 00:30 UTC today (which is in the future).
-        if (today6AM_IST > now) {
-            today6AM_IST.setUTCDate(today6AM_IST.getUTCDate() - 1);
+        if (firmsError) {
+            console.error('[MORNING_SWEEP] Error fetching firms:', firmsError);
+            throw firmsError;
         }
 
-        console.log(`[MORNING_SWEEP] Target 6 AM IST in UTC: ${today6AM_IST.toISOString()}`);
+        const todayStr = now.toISOString().split('T')[0];
+        const summary = {
+            firmsProcessed: 0,
+            firmsReportingDisabled: 0,
+            tasksMarkedUnreported: 0,
+            staffPenalized: 0,
+            staffLocked: 0,
+        };
 
-        // 1. Mark Unreported Tasks & Lockout Staff
-        // Exclude both completed and scheduled tasks (not yet active)
-        const { data: unreportedTasks, error: tasksError } = await supabaseAdmin
-            .from('tasks')
-            .select('id, staff_id')
-            .not('status', 'in', '(filed_completed,scheduled)')
-            .or(`last_closure_at.is.null,last_closure_at.lt.${today6AM_IST.toISOString()}`);
+        for (const firm of (firms || []) as SweepFirmRow[]) {
+            try {
+                const firmTimezone = firm.timezone || DEFAULT_REPORTING_TIMEZONE;
+                const reportingEnabled = firm.daily_reporting_enabled !== false;
+                const lockThreshold =
+                    firm.unreported_days_lock_threshold ?? DEFAULT_UNREPORTED_LOCK_THRESHOLD;
 
-        if (tasksError) {
-            console.error('[MORNING_SWEEP] Error fetching tasks:', tasksError);
-            throw tasksError;
-        }
+                // Partners are always exempt from reporting requirements
+                const { data: partnerRows, error: partnerError } = await supabaseAdmin
+                    .from('users')
+                    .select('id')
+                    .eq('firm_id', firm.id)
+                    .eq('role', 'partner');
 
-        const staffMissedSet = new Set<string>();
-
-        if (unreportedTasks && unreportedTasks.length > 0) {
-            console.log(`[MORNING_SWEEP] Marking ${unreportedTasks.length} tasks as unreported.`);
-
-            // Mark tasks
-            const taskIds = unreportedTasks.map(t => t.id);
-            const { error: updateError } = await supabaseAdmin
-                .from('tasks')
-                .update({ is_unreported: true })
-                .in('id', taskIds);
-
-            if (updateError) {
-                console.error('[MORNING_SWEEP] Error updating is_unreported flag:', updateError);
-            } else {
-                console.log(`[MORNING_SWEEP] Successfully marked ${taskIds.length} tasks as unreported.`);
-            }
-
-            // Collect staff who missed
-            unreportedTasks.forEach((t) => {
-                if (t.staff_id) staffMissedSet.add(t.staff_id);
-            });
-        }
-
-        // 2. Process Staff Penalties
-        // If they missed, increment unreported_days_count. If count >= 2, block login.
-        if (staffMissedSet.size > 0) {
-            const staffIds = Array.from(staffMissedSet);
-            const { data: staffData } = await supabaseAdmin
-                .from('users')
-                .select('id, unreported_days_count')
-                .in('id', staffIds);
-
-            if (staffData) {
-                for (const user of staffData) {
-                    const newCount = (user.unreported_days_count || 0) + 1;
-                    const block = newCount > 2;
-                    await supabaseAdmin
-                        .from('users')
-                        .update({ unreported_days_count: newCount, login_blocked: block })
-                        .eq('id', user.id);
-
-                    // Mirror to staff table if needed
-                    await supabaseAdmin
-                        .from('staff')
-                        .update({ unreported_days_count: newCount, login_blocked: block })
-                        .eq('user_id', user.id);
+                if (partnerError) {
+                    console.error(`[MORNING_SWEEP] Error fetching partners for firm ${firm.id}:`, partnerError);
+                    continue;
                 }
-            }
-        }
 
-        // Reset unreported_days_count for staff who DID report today? 
-        // This is complex, usually we just let the partner reset it. But week reset might be needed later.
+                const partnerUserIds = new Set<string>(
+                    (partnerRows || []).map((row) => row.id)
+                );
 
-        // 3. Calculate Firm Health Score
-        console.log(`[MORNING_SWEEP] Calculating Firm Health Scores...`);
-        const { data: firms } = await supabaseAdmin.from('firms').select('id').eq('is_active', true);
+                // 1. Mark unreported tasks & apply staff penalties only when reporting is enabled
+                if (!reportingEnabled) {
+                    summary.firmsReportingDisabled++;
+                } else {
+                    const sweepWindow = getReportingWindow(now, firmTimezone, 'completed_sweep');
+                    console.log(
+                        `[MORNING_SWEEP] Firm ${firm.id} (${firmTimezone}) cutoff created_at < ${sweepWindow.creationCutoffUtc.toISOString()}, last_closure_at < ${sweepWindow.cycleEndUtc.toISOString()}`
+                    );
 
-        if (firms) {
-            for (const firm of firms) {
-                try {
-                    // Fetch all active tasks for the firm (excluding completed & scheduled)
-                    const { data: allActiveTasks } = await supabaseAdmin
+                    const { data: candidateTasks, error: tasksError } = await supabaseAdmin
                         .from('tasks')
-                        .select('id, staff_id, status, is_unreported, due_date, status_updated_at')
+                        .select('id, staff_id')
                         .eq('firm_id', firm.id)
-                        .not('status', 'in', '(filed_completed,scheduled)');
+                        .not('status', 'in', '(filed_completed,scheduled)')
+                        .not('staff_id', 'is', null)
+                        .lt('created_at', sweepWindow.creationCutoffUtc.toISOString())
+                        .or(
+                            `last_closure_at.is.null,last_closure_at.lt.${sweepWindow.cycleEndUtc.toISOString()}`
+                        );
 
-                    const activeTasks = allActiveTasks || [];
-                    const totalActive = activeTasks.length;
-
-                    if (totalActive === 0) continue; // Skip empty firms
-
-                    // Pillar 1: Reporting Discipline (30 points)
-                    const unreportedCount = activeTasks.filter(t => t.is_unreported).length;
-                    const reportedCount = totalActive - unreportedCount;
-                    const reportingScore = (reportedCount / totalActive) * 30;
-
-                    // Pillar 2: Deadline Control (35 points)
-                    const currentDate = new Date();
-                    const overdueTasks = activeTasks.filter(t => new Date(t.due_date) < currentDate);
-                    const overdueCount = overdueTasks.length;
-                    const deadlineScore = Math.max(0, (1 - (overdueCount / totalActive)) * 35);
-
-                    // Pillar 3: Dependency Aging (20 points)
-                    // average days in "awaiting_client_data"
-                    const waitingTasks = activeTasks.filter(t => t.status === 'awaiting_client_data');
-                    let dependencyScore = 20;
-                    if (waitingTasks.length > 0) {
-                        let totalDaysWaiting = 0;
-                        waitingTasks.forEach(t => {
-                            if (t.status_updated_at) {
-                                const diffTime = Math.abs(currentDate.getTime() - new Date(t.status_updated_at).getTime());
-                                const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
-                                totalDaysWaiting += diffDays;
-                            }
-                        });
-                        const avgWaiting = totalDaysWaiting / waitingTasks.length;
-                        if (avgWaiting >= 6) dependencyScore = 5;
-                        else if (avgWaiting >= 3) dependencyScore = 15;
+                    if (tasksError) {
+                        console.error(`[MORNING_SWEEP] Error fetching tasks for firm ${firm.id}:`, tasksError);
+                        continue;
                     }
 
-                    // Pillar 4: Workload Stability (15 points) -> Fixed 15 for MVP unless obvious skew
-                    const stabilityScore = 15;
+                    const unreportedTasks = (candidateTasks || []).filter(
+                        (task) => task.staff_id && !partnerUserIds.has(task.staff_id)
+                    );
 
-                    const totalScore = reportingScore + deadlineScore + dependencyScore + stabilityScore;
+                    if (unreportedTasks.length > 0) {
+                        const taskIds = unreportedTasks.map((task) => task.id);
+                        const { error: updateTasksError } = await supabaseAdmin
+                            .from('tasks')
+                            .update({ is_unreported: true })
+                            .in('id', taskIds);
 
-                    // Identify biggest impact
-                    let biggestImpact = '';
-                    if (reportingScore < 20) biggestImpact = `${unreportedCount} tasks left unreported yesterday.`;
-                    else if (deadlineScore < 25) biggestImpact = `${overdueCount} tasks are currently overdue.`;
-                    else if (dependencyScore < 15) biggestImpact = 'High number of tasks stalled waiting on clients.';
-                    else biggestImpact = 'Firm operations are controlled and healthy.';
-
-                    // Insert to daily_firm_health
-                    const todayStr = currentDate.toISOString().split('T')[0];
-                    await supabaseAdmin.from('daily_firm_health').upsert({
-                        firm_id: firm.id,
-                        date: todayStr,
-                        total_score: totalScore,
-                        reporting_score: reportingScore,
-                        deadline_score: deadlineScore,
-                        dependency_score: dependencyScore,
-                        stability_score: stabilityScore,
-                        biggest_impact_factor: biggestImpact
-                    }, { onConflict: 'firm_id, date' });
-
-                    // 4. Calculate Staff Health Scores for this firm
-                    const staffTasksMap = new Map<string, typeof activeTasks>();
-                    activeTasks.forEach(t => {
-                        if (t.staff_id) {
-                            if (!staffTasksMap.has(t.staff_id)) staffTasksMap.set(t.staff_id, []);
-                            staffTasksMap.get(t.staff_id)!.push(t);
+                        if (updateTasksError) {
+                            console.error(
+                                `[MORNING_SWEEP] Error updating is_unreported for firm ${firm.id}:`,
+                                updateTasksError
+                            );
+                        } else {
+                            summary.tasksMarkedUnreported += taskIds.length;
                         }
-                    });
 
-                    for (const [staffId, staffTasks] of Array.from(staffTasksMap.entries())) {
-                        try {
-                            const staffTotalActive = staffTasks.length;
-                            if (staffTotalActive === 0) continue;
+                        const staffMissedSet = new Set<string>(
+                            unreportedTasks.map((task) => task.staff_id as string)
+                        );
+                        const missedStaffIds = Array.from(staffMissedSet);
 
-                            // Pillar 1: Reporting Discipline
-                            const staffUnreportedCount = staffTasks.filter(t => t.is_unreported).length;
-                            const staffReportedCount = staffTotalActive - staffUnreportedCount;
-                            const staffReportingScore = (staffReportedCount / staffTotalActive) * 30;
+                        const { data: staffRows, error: staffError } = await supabaseAdmin
+                            .from('users')
+                            .select('id, unreported_days_count')
+                            .eq('firm_id', firm.id)
+                            .in('id', missedStaffIds)
+                            .neq('role', 'partner');
 
-                            // Pillar 2: Deadline Control
-                            const staffOverdueCount = staffTasks.filter(t => new Date(t.due_date) < currentDate).length;
-                            const staffDeadlineScore = Math.max(0, (1 - (staffOverdueCount / staffTotalActive)) * 35);
+                        if (staffError) {
+                            console.error(
+                                `[MORNING_SWEEP] Error fetching missed staff for firm ${firm.id}:`,
+                                staffError
+                            );
+                        } else if (staffRows) {
+                            for (const staffUser of staffRows) {
+                                const newCount = (staffUser.unreported_days_count || 0) + 1;
+                                const shouldBlock = newCount >= lockThreshold;
 
-                            // Pillar 3: Dependency Aging
-                            const staffWaitingTasks = staffTasks.filter(t => t.status === 'awaiting_client_data');
-                            let staffDependencyScore = 20;
-                            if (staffWaitingTasks.length > 0) {
-                                let staffTotalDaysWaiting = 0;
-                                staffWaitingTasks.forEach(t => {
-                                    if (t.status_updated_at) {
-                                        const diffTime = Math.abs(currentDate.getTime() - new Date(t.status_updated_at).getTime());
-                                        const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
-                                        staffTotalDaysWaiting += diffDays;
-                                    }
-                                });
-                                const avgWaiting = staffTotalDaysWaiting / staffWaitingTasks.length;
-                                if (avgWaiting >= 6) staffDependencyScore = 5;
-                                else if (avgWaiting >= 3) staffDependencyScore = 15;
+                                const { error: userUpdateError } = await supabaseAdmin
+                                    .from('users')
+                                    .update({
+                                        unreported_days_count: newCount,
+                                        login_blocked: shouldBlock,
+                                    })
+                                    .eq('id', staffUser.id);
+
+                                if (userUpdateError) {
+                                    console.error(
+                                        `[MORNING_SWEEP] Error updating user penalty ${staffUser.id}:`,
+                                        userUpdateError
+                                    );
+                                    continue;
+                                }
+
+                                const { error: staffMirrorError } = await supabaseAdmin
+                                    .from('staff')
+                                    .update({
+                                        unreported_days_count: newCount,
+                                        login_blocked: shouldBlock,
+                                    })
+                                    .eq('user_id', staffUser.id);
+
+                                if (staffMirrorError) {
+                                    console.error(
+                                        `[MORNING_SWEEP] Error mirroring penalty to staff for user ${staffUser.id}:`,
+                                        staffMirrorError
+                                    );
+                                }
+
+                                summary.staffPenalized++;
+                                if (shouldBlock) summary.staffLocked++;
                             }
-
-                            const staffStabilityScore = 15;
-                            const staffTotalScore = staffReportingScore + staffDeadlineScore + staffDependencyScore + staffStabilityScore;
-
-                            let staffBiggestImpact = '';
-                            if (staffReportingScore < 20) staffBiggestImpact = `${staffUnreportedCount} tasks left unreported yesterday.`;
-                            else if (staffDeadlineScore < 25) staffBiggestImpact = `${staffOverdueCount} tasks are currently overdue.`;
-                            else if (staffDependencyScore < 15) staffBiggestImpact = 'High number of tasks stalled waiting on clients.';
-                            else staffBiggestImpact = 'Your tasks are moving smoothly and on time.';
-
-                            await supabaseAdmin.from('daily_staff_health').upsert({
-                                firm_id: firm.id,
-                                user_id: staffId,
-                                date: todayStr,
-                                total_score: staffTotalScore,
-                                reporting_score: staffReportingScore,
-                                deadline_score: staffDeadlineScore,
-                                dependency_score: staffDependencyScore,
-                                stability_score: staffStabilityScore,
-                                biggest_impact_factor: staffBiggestImpact
-                            }, { onConflict: 'user_id, date' });
-
-                        } catch (staffErr) {
-                            console.error(`[MORNING_SWEEP] Error calculating health for staff ${staffId}:`, staffErr);
                         }
                     }
-
-                } catch (firmErr) {
-                    console.error(`[MORNING_SWEEP] Error calculating health for firm ${firm.id}:`, firmErr);
                 }
+
+                // 2. Calculate Firm & Staff Health Scores using the shared formula
+                const { data: activeTaskRows, error: activeTasksError } = await supabaseAdmin
+                    .from('tasks')
+                    .select('staff_id, status, is_unreported, due_date, status_updated_at')
+                    .eq('firm_id', firm.id)
+                    .not('status', 'in', '(filed_completed,scheduled)');
+
+                if (activeTasksError) {
+                    console.error(
+                        `[MORNING_SWEEP] Error fetching active tasks for health score in firm ${firm.id}:`,
+                        activeTasksError
+                    );
+                    continue;
+                }
+
+                const activeTasks = (activeTaskRows || []) as HealthScoreTask[];
+                if (activeTasks.length === 0) {
+                    summary.firmsProcessed++;
+                    continue;
+                }
+
+                const firmHealth = calculateLiveHealthScore(activeTasks, {
+                    reportingEnabled,
+                    partnerUserIds,
+                    referenceDate: now,
+                });
+
+                const { error: firmHealthError } = await supabaseAdmin
+                    .from('daily_firm_health')
+                    .upsert(
+                        {
+                            firm_id: firm.id,
+                            date: todayStr,
+                            ...firmHealth,
+                        },
+                        { onConflict: 'firm_id, date' }
+                    );
+
+                if (firmHealthError) {
+                    console.error(
+                        `[MORNING_SWEEP] Error upserting daily_firm_health for firm ${firm.id}:`,
+                        firmHealthError
+                    );
+                }
+
+                // Group active tasks by assigned staff member
+                const staffTasksMap = new Map<string, HealthScoreTask[]>();
+                for (const task of activeTasks) {
+                    if (!task.staff_id) continue;
+                    const existing = staffTasksMap.get(task.staff_id) || [];
+                    existing.push(task);
+                    staffTasksMap.set(task.staff_id, existing);
+                }
+
+                for (const [staffId, staffTasks] of Array.from(staffTasksMap.entries())) {
+                    try {
+                        const staffReportingEnabled =
+                            reportingEnabled && !partnerUserIds.has(staffId);
+                        const staffHealth = calculateLiveHealthScore(staffTasks, {
+                            reportingEnabled: staffReportingEnabled,
+                            referenceDate: now,
+                        });
+
+                        const { error: staffHealthError } = await supabaseAdmin
+                            .from('daily_staff_health')
+                            .upsert(
+                                {
+                                    firm_id: firm.id,
+                                    user_id: staffId,
+                                    date: todayStr,
+                                    ...staffHealth,
+                                },
+                                { onConflict: 'user_id, date' }
+                            );
+
+                        if (staffHealthError) {
+                            console.error(
+                                `[MORNING_SWEEP] Error upserting daily_staff_health for staff ${staffId}:`,
+                                staffHealthError
+                            );
+                        }
+                    } catch (staffErr) {
+                        console.error(
+                            `[MORNING_SWEEP] Error calculating health for staff ${staffId}:`,
+                            staffErr
+                        );
+                    }
+                }
+
+                summary.firmsProcessed++;
+            } catch (firmErr) {
+                console.error(`[MORNING_SWEEP] Error processing firm ${firm.id}:`, firmErr);
             }
         }
 
-        return NextResponse.json({ success: true, message: 'Morning sweep completed successfully.' });
-
-    } catch (error: any) {
+        return NextResponse.json({
+            success: true,
+            message: 'Morning sweep completed successfully.',
+            summary,
+        });
+    } catch (error: unknown) {
+        const message = error instanceof Error ? error.message : 'Unexpected morning sweep error';
         console.error('[MORNING_SWEEP_CRITICAL]', error);
-        return NextResponse.json({ error: error.message }, { status: 500 });
+        return NextResponse.json({ error: message }, { status: 500 });
     }
 }

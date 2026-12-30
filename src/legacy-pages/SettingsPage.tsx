@@ -1,10 +1,15 @@
 import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useSettingsStore } from '../store/settings.store';
-import { Save, Building2, FileText, Check, CreditCard, Zap } from 'lucide-react';
+import { Save, Building2, FileText, Check, CreditCard, Zap, ClipboardCheck, AlertTriangle } from 'lucide-react';
 import { useAuthStore } from '../store/auth.store';
 import { SubscriptionService } from '../services/subscription.service';
 import { authService } from '../services/auth.service';
+import {
+    DEFAULT_UNREPORTED_LOCK_THRESHOLD,
+    MAX_LOCK_THRESHOLD,
+    MIN_LOCK_THRESHOLD,
+} from '../utils/reporting-window';
 
 const LimitCard = ({ label, limit, icon }: { label: string, limit: number, icon: React.ReactNode }) => (
     <div className="bg-white p-3 rounded-lg border border-gray-100 flex items-center justify-between">
@@ -21,8 +26,15 @@ const LimitCard = ({ label, limit, icon }: { label: string, limit: number, icon:
 );
 
 const SettingsPage: React.FC = () => {
-    const { firm: settingsFirm, fetchFirmProfile, updateFirmProfile, isLoading } = useSettingsStore();
-    const { firm: authFirm, setFirm } = useAuthStore();
+    const {
+        firm: settingsFirm,
+        fetchFirmProfile,
+        updateFirmProfile,
+        updateReportingSettings,
+        isLoading,
+    } = useSettingsStore();
+    const { user, firm: authFirm, setFirm } = useAuthStore();
+    const isPartner = user?.role === 'partner';
     const navigate = useNavigate();
 
     // Form States
@@ -38,6 +50,13 @@ const SettingsPage: React.FC = () => {
     const [prefix, setPrefix] = useState('INV-');
     const [sequence, setSequence] = useState(1);
     const [theme, setTheme] = useState<'classic' | 'modern' | 'minimal'>('modern');
+
+    // Daily Reporting Settings (Partner only)
+    const [dailyReportingEnabled, setDailyReportingEnabled] = useState(true);
+    const [unreportedLockThreshold, setUnreportedLockThreshold] = useState(
+        DEFAULT_UNREPORTED_LOCK_THRESHOLD
+    );
+    const [reportingError, setReportingError] = useState<string | null>(null);
 
     useEffect(() => {
         fetchFirmProfile();
@@ -55,11 +74,31 @@ const SettingsPage: React.FC = () => {
             setPrefix(settingsFirm.invoice_prefix || 'INV-');
             setSequence(settingsFirm.invoice_sequence || 1);
             setTheme(settingsFirm.invoice_theme || 'modern');
+            setDailyReportingEnabled(settingsFirm.daily_reporting_enabled !== false);
+            setUnreportedLockThreshold(
+                settingsFirm.unreported_days_lock_threshold ?? DEFAULT_UNREPORTED_LOCK_THRESHOLD
+            );
+            setReportingError(null);
         }
     }, [settingsFirm]);
 
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
+        setReportingError(null);
+
+        if (isPartner) {
+            if (
+                !Number.isInteger(unreportedLockThreshold) ||
+                unreportedLockThreshold < MIN_LOCK_THRESHOLD ||
+                unreportedLockThreshold > MAX_LOCK_THRESHOLD
+            ) {
+                setReportingError(
+                    `Please enter a whole number between ${MIN_LOCK_THRESHOLD} and ${MAX_LOCK_THRESHOLD}.`
+                );
+                return;
+            }
+        }
+
         try {
             await updateFirmProfile({
                 name,
@@ -73,6 +112,11 @@ const SettingsPage: React.FC = () => {
                 invoice_sequence: sequence,
                 invoice_theme: theme
             });
+
+            if (isPartner) {
+                await updateReportingSettings(dailyReportingEnabled, unreportedLockThreshold);
+            }
+
             alert('Settings saved successfully!');
         } catch (error) {
             alert('Failed to save settings.');
@@ -258,6 +302,87 @@ const SettingsPage: React.FC = () => {
                         </div>
                     </div>
                 </div>
+
+                {/* Daily Task Reporting Settings (Partner Only) */}
+                {isPartner && (
+                    <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-6">
+                        <div className="flex items-center space-x-2 mb-6">
+                            <ClipboardCheck className="h-5 w-5 text-orange-600" />
+                            <h2 className="text-lg font-bold text-gray-900">Daily Task Reporting</h2>
+                        </div>
+
+                        <div className="space-y-6">
+                            <div className="flex items-start justify-between gap-4 p-4 rounded-xl border border-gray-200 bg-gray-50/70">
+                                <div>
+                                    <label
+                                        htmlFor="daily-reporting-toggle"
+                                        className="block text-sm font-semibold text-gray-900"
+                                    >
+                                        Require daily task reporting
+                                    </label>
+                                    <p className="text-xs text-gray-600 mt-1">
+                                        When enabled, non-partner staff must submit a daily closure update between 6:00 PM and 6:00 AM for tasks created before 6:00 PM. Tasks assigned to partners are always exempt.
+                                    </p>
+                                </div>
+                                <button
+                                    id="daily-reporting-toggle"
+                                    type="button"
+                                    role="switch"
+                                    aria-checked={dailyReportingEnabled}
+                                    onClick={() => setDailyReportingEnabled((prev) => !prev)}
+                                    className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 ${
+                                        dailyReportingEnabled ? 'bg-blue-600' : 'bg-gray-300'
+                                    }`}
+                                >
+                                    <span
+                                        className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${
+                                            dailyReportingEnabled ? 'translate-x-5' : 'translate-x-0'
+                                        }`}
+                                    />
+                                </button>
+                            </div>
+
+                            {!dailyReportingEnabled && (
+                                <div className="flex items-start gap-2.5 p-3.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-xs">
+                                    <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-amber-600" />
+                                    <p>
+                                        Saving with reporting disabled will stop evening reminders, daily closure popups, and automatic account locks for your firm. It will also clear all existing <strong>Unreported</strong> task flags and automatically unlock any currently blocked staff accounts.
+                                    </p>
+                                </div>
+                            )}
+
+                            <div className={dailyReportingEnabled ? '' : 'opacity-50'}>
+                                <label
+                                    htmlFor="unreported-lock-threshold"
+                                    className="block text-sm font-medium text-gray-700 mb-1"
+                                >
+                                    Unreported days before account block
+                                </label>
+                                <input
+                                    id="unreported-lock-threshold"
+                                    type="number"
+                                    min={MIN_LOCK_THRESHOLD}
+                                    max={MAX_LOCK_THRESHOLD}
+                                    step={1}
+                                    disabled={!dailyReportingEnabled}
+                                    value={unreportedLockThreshold}
+                                    onChange={(e) => {
+                                        const parsed = parseInt(e.target.value, 10);
+                                        setUnreportedLockThreshold(Number.isNaN(parsed) ? 0 : parsed);
+                                        setReportingError(null);
+                                    }}
+                                    className="w-full max-w-xs rounded-lg border-gray-300 focus:ring-blue-500 disabled:bg-gray-100 disabled:cursor-not-allowed"
+                                />
+                                <p className="text-xs text-gray-500 mt-1">
+                                    Staff accounts are automatically locked once their missed reporting days reach {unreportedLockThreshold || MIN_LOCK_THRESHOLD}. Allowed range: {MIN_LOCK_THRESHOLD}–{MAX_LOCK_THRESHOLD} days.
+                                </p>
+                                {reportingError && (
+                                    <p className="text-xs font-medium text-red-600 mt-1">{reportingError}</p>
+                                )}
+                            </div>
+                        </div>
+                    </div>
+                )}
 
                 {/* Subscription Section */}
                 <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-6">

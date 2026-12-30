@@ -16,9 +16,10 @@ import NotificationBell from '../components/Layout/NotificationBell';
 import TimerWidget from '../components/TimeTracking/TimerWidget';
 import { LocalStorageService } from '../services/local-storage.service';
 import { DailyClosureModal } from '../components/Tasks/DailyClosureModal';
+import { getReportingWindow } from '../utils/reporting-window';
 
 const DashboardLayout: React.FC = () => {
-    const { user, logout } = useAuthStore();
+    const { user, firm, logout } = useAuthStore();
     const { restartWalkthrough } = useWalkthrough();
     const { isManualClosureOpen, setManualClosureOpen } = useTasksStore();
     const navigate = useNavigate();
@@ -39,22 +40,25 @@ const DashboardLayout: React.FC = () => {
         LocalStorageService.setItem('sidebar-collapsed', isSidebarCollapsed);
     }, [isSidebarCollapsed]);
 
-    React.useEffect(() => {
-        if (hasCompletedClosure || !user) return;
+    const isReportingRequired = Boolean(
+        user && user.role !== 'partner' && firm?.daily_reporting_enabled !== false
+    );
 
-        // Optionally, skip for partners if they don't have tasks assigned
-        // if (user.role === 'partner') return;
+    React.useEffect(() => {
+        if (!isReportingRequired) {
+            setShowClosureModal(false);
+            if (isManualClosureOpen) setManualClosureOpen(false);
+            return;
+        }
+        if (hasCompletedClosure) return;
 
         const checkTime = () => {
-            const now = new Date();
-            const hours = now.getHours();
-
-            // Between 18:00 (6 PM) and 06:00 (6 AM) next morning
-            if (hours >= 18 || hours < 6) {
-                setShowClosureModal(true);
-            } else {
-                setShowClosureModal(false);
-            }
+            const { isClosurePromptOpen } = getReportingWindow(
+                new Date(),
+                firm?.timezone,
+                'active_cycle'
+            );
+            setShowClosureModal(isClosurePromptOpen);
         };
 
         checkTime();
@@ -62,13 +66,13 @@ const DashboardLayout: React.FC = () => {
         // Check every minute just in case they leave tab open
         const interval = setInterval(checkTime, 60000);
         return () => clearInterval(interval);
-    }, [hasCompletedClosure, user]);
+    }, [hasCompletedClosure, isReportingRequired, firm?.timezone, isManualClosureOpen, setManualClosureOpen]);
 
     const navItems = React.useMemo(() => [
         { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
         { to: '/dashboard/tasks', label: 'Tasks', icon: CheckSquare },
         { to: '/dashboard/completed-tasks', label: 'Completed Tasks', icon: CheckCircle },
-        // [HIDDEN TEMPORARILY] { to: '/dashboard/daily-updates', label: 'Daily Updates', icon: CheckSquare, roles: ['partner', 'manager'] },
+        { to: '/dashboard/daily-updates', label: 'Daily Updates', icon: CheckSquare, roles: ['partner', 'manager'] },
         // [HIDDEN TEMPORARILY] { to: '/dashboard/reports', label: 'Reports', icon: BarChart2, roles: ['partner', 'manager'] },
         { to: '/dashboard/clients', label: 'Clients', icon: Users },
         { to: '/dashboard/staff', label: 'Staff', icon: UserCircle, roles: ['partner', 'manager'] },
@@ -253,18 +257,20 @@ const DashboardLayout: React.FC = () => {
             </div>
 
             {/* Daily Closure Overlay */}
-            <DailyClosureModal
-                isOpen={showClosureModal || isManualClosureOpen}
-                onlyUnreported={isManualClosureOpen}
-                onComplete={() => {
-                    if (isManualClosureOpen) {
-                        setManualClosureOpen(false);
-                    } else {
-                        setShowClosureModal(false);
-                        setHasCompletedClosure(true);
-                    }
-                }}
-            />
+            {isReportingRequired && (
+                <DailyClosureModal
+                    isOpen={showClosureModal || isManualClosureOpen}
+                    onlyUnreported={isManualClosureOpen}
+                    onComplete={() => {
+                        if (isManualClosureOpen) {
+                            setManualClosureOpen(false);
+                        } else {
+                            setShowClosureModal(false);
+                            setHasCompletedClosure(true);
+                        }
+                    }}
+                />
+            )}
         </div>
     );
 };

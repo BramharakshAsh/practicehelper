@@ -8,7 +8,7 @@ interface ProtectedRouteProps {
 }
 
 const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ children, roles }) => {
-    const { user, isAuthenticated } = useAuthStore();
+    const { user, firm, isAuthenticated } = useAuthStore();
 
     if (!isAuthenticated) {
         devLog('[ProtectedRoute] Not authenticated, redirecting to /login');
@@ -20,7 +20,7 @@ const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ children, roles }) => {
         return <Navigate to="/dashboard" replace />;
     }
 
-    if (user?.login_blocked && user.role !== 'partner') {
+    if (user?.login_blocked && user.role !== 'partner' && firm?.daily_reporting_enabled !== false) {
         return (
             <div className="flex flex-col items-center justify-center min-h-screen bg-slate-100 p-4">
                 <div className="bg-white max-w-md w-full rounded-2xl shadow-2xl p-8 text-center animate-slide-up">

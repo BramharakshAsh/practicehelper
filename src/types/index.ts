@@ -19,6 +19,9 @@ export interface Firm {
   last_auto_task_run_at?: string;
   subscription_updated_at?: string;
   subscription_end_date?: string;
+  daily_reporting_enabled?: boolean;
+  unreported_days_lock_threshold?: number;
+  timezone?: string;
   created_at: string;
   updated_at: string;
 }
