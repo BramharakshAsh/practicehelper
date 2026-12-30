@@ -87,14 +87,19 @@ const TaskCard: React.FC<TaskCardProps> = ({ task, onUpdate, onDelete, onDuplica
 
   const nextStatuses = getNextStatuses(task.status);
 
-  const { user } = useAuthStore();
+  const { user, firm } = useAuthStore();
   const canDelete = task.assigned_by === user?.id;
   const canUpdateStatus = task.assigned_by === user?.id || task.staff_id === user?.id;
+  const showUnreported = Boolean(
+    task.is_unreported &&
+    firm?.daily_reporting_enabled !== false &&
+    task.staff?.role !== 'partner'
+  );
 
   return (
     <div
       onDoubleClick={() => setShowDetails(true)}
-      className={`bg-white rounded-lg border transition-all ${task.is_unreported ? 'border-red-500 ring-2 ring-red-500 shadow-md shadow-red-100' : isSelected ? 'border-blue-500 ring-1 ring-blue-500 shadow-md' : 'border-gray-200 hover:shadow-md'
+      className={`bg-white rounded-lg border transition-all ${showUnreported ? 'border-red-500 ring-2 ring-red-500 shadow-md shadow-red-100' : isSelected ? 'border-blue-500 ring-1 ring-blue-500 shadow-md' : 'border-gray-200 hover:shadow-md'
         } p-4 cursor-pointer`}>
       <div className="flex items-start justify-between mb-3">
         <div className="flex items-start space-x-3 flex-1">
@@ -111,7 +116,7 @@ const TaskCard: React.FC<TaskCardProps> = ({ task, onUpdate, onDelete, onDuplica
             <span className={`inline-block px-2 py-1 rounded-full text-xs font-medium border ${getPriorityColor(task.priority)}`}>
               {task.priority} priority
             </span>
-            {task.is_unreported && (
+            {showUnreported && (
               <span className="ml-2 inline-block px-2 py-1 rounded-full text-xs font-bold bg-red-600 text-white shadow-sm border border-red-700 animate-pulse">
                 Unreported
               </span>

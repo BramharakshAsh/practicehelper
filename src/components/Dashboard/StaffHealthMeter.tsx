@@ -1,19 +1,24 @@
 import React from 'react';
-import { Task } from '../../types';
+import { Task, UserRole } from '../../types';
 import { Activity, ShieldAlert, UserCheck } from 'lucide-react';
 import { calculateLiveHealthScore } from '../../utils/healthScore';
+import { useAuthStore } from '../../store/auth.store';
 
 interface StaffHealthMeterProps {
     tasks: Task[];
     staffName?: string;
+    staffRole?: UserRole;
 }
 
-const StaffHealthMeter: React.FC<StaffHealthMeterProps> = ({ tasks, staffName }) => {
+const StaffHealthMeter: React.FC<StaffHealthMeterProps> = ({ tasks, staffName, staffRole }) => {
+    const { user, firm } = useAuthStore();
+    const effectiveRole = staffRole ?? user?.role;
+    const reportingEnabled =
+        firm?.daily_reporting_enabled !== false && effectiveRole !== 'partner';
+
     // Filter to only active tasks assigned to this staff member
-    // Assuming the tasks prop passed in is already filtered for the specific staff member
-    // or we filter the assigned tasks up tree. Usually easier to expect fully filtered tasks.
-    const activeTasks = tasks.filter(t => t.status !== 'filed_completed');
-    const health = calculateLiveHealthScore(activeTasks);
+    const activeTasks = tasks.filter(t => t.status !== 'filed_completed' && t.status !== 'scheduled');
+    const health = calculateLiveHealthScore(activeTasks, { reportingEnabled });
 
     const score = health.total_score || 0;
 

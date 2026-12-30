@@ -1,16 +1,29 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { Task } from '../../types';
 import { Activity, ShieldAlert } from 'lucide-react';
 import { calculateLiveHealthScore } from '../../utils/healthScore';
+import { useAuthStore } from '../../store/auth.store';
+import { useStaffStore } from '../../store/staff.store';
 
 interface FirmHealthMeterProps {
     tasks: Task[];
 }
 
 const FirmHealthMeter: React.FC<FirmHealthMeterProps> = ({ tasks }) => {
+    const { firm } = useAuthStore();
+    const { staff } = useStaffStore();
+
+    const partnerUserIds = useMemo(
+        () => new Set(staff.filter(s => s.role === 'partner' && s.user_id).map(s => s.user_id)),
+        [staff]
+    );
+
     // Filter to only active tasks
-    const activeTasks = tasks.filter(t => t.status !== 'filed_completed');
-    const health = calculateLiveHealthScore(activeTasks);
+    const activeTasks = tasks.filter(t => t.status !== 'filed_completed' && t.status !== 'scheduled');
+    const health = calculateLiveHealthScore(activeTasks, {
+        reportingEnabled: firm?.daily_reporting_enabled !== false,
+        partnerUserIds,
+    });
 
     const score = health.total_score || 0;
 

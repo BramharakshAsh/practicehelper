@@ -4,6 +4,7 @@ import { AlertTriangle, Clock, MessageSquare, XCircle } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import StaffHealthMeter from './StaffHealthMeter';
 import { useTasksStore } from '../../store/tasks.store';
+import { useAuthStore } from '../../store/auth.store';
 
 interface StaffMorningFeedProps {
     tasks: Task[];
@@ -12,6 +13,7 @@ interface StaffMorningFeedProps {
 const StaffMorningFeed: React.FC<StaffMorningFeedProps> = ({ tasks }) => {
     const navigate = useNavigate();
     const { setManualClosureOpen } = useTasksStore();
+    const { firm } = useAuthStore();
 
     // Calculate metrics
     const today = new Date();
@@ -31,7 +33,10 @@ const StaffMorningFeed: React.FC<StaffMorningFeedProps> = ({ tasks }) => {
         return dueDate.getTime() < today.getTime();
     }).length;
 
-    const unreportedCount = activeTasks.filter(t => t.is_unreported).length;
+    const unreportedCount =
+        firm?.daily_reporting_enabled === false
+            ? 0
+            : activeTasks.filter(t => t.is_unreported).length;
 
     const waitingClientCount = activeTasks.filter(t => t.status === 'awaiting_client_data').length;
 

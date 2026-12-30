@@ -1,5 +1,6 @@
 import { supabase } from './supabase';
 import { useAuthStore } from '../store/auth.store';
+import { getClosureReportDateKey } from '../utils/reporting-window';
 
 export interface TaskClosure {
     id: string;
@@ -36,19 +37,20 @@ export interface StaffClosureSummary {
 
 class ClosureReportService {
     async getClosureReports(daysToFetch: number = 7): Promise<DailyClosureReportDay[]> {
-        const user = useAuthStore.getState().user;
+        const { user, firm } = useAuthStore.getState();
         if (!user || (user.role !== 'partner' && user.role !== 'manager')) {
             throw new Error('Unauthorized');
         }
 
         const firmId = user.firm_id;
+        const firmTimezone = firm?.timezone;
 
-        // 1. Fetch active staff
+        // 1. Fetch active non-partner staff (partners are exempt from daily reporting)
         const { data: staffData, error: staffError } = await supabase
             .from('users')
             .select('id, full_name, role')
             .eq('firm_id', firmId)
-            .in('role', ['staff', 'paid_staff', 'manager', 'partner'])
+            .in('role', ['staff', 'paid_staff', 'manager', 'articles'])
             .eq('is_active', true);
 
         if (staffError) throw staffError;
@@ -101,16 +103,9 @@ class ClosureReportService {
             });
         }
 
-        // Map closures to days
+        // Map closures to reporting days in the firm's timezone
         (closuresData as TaskClosure[] || []).forEach(closure => {
-            const closureDate = new Date(closure.created_at);
-
-            // If closed before 6 AM, it counts for yesterday
-            if (closureDate.getHours() < 6) {
-                closureDate.setDate(closureDate.getDate() - 1);
-            }
-
-            const dateStr = closureDate.toLocaleDateString('en-CA');
+            const dateStr = getClosureReportDateKey(closure.created_at, firmTimezone);
 
             if (reportDaysMap[dateStr] && reportDaysMap[dateStr].staffReports[closure.staff_id]) {
                 const staffReport = reportDaysMap[dateStr].staffReports[closure.staff_id];

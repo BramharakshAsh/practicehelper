@@ -4,7 +4,8 @@ import { auditManagementService } from '../services/audit-management.service';
 import { useTasksStore } from '../store/tasks.store';
 import { useAuthStore } from '../store/auth.store';
 import { SubscriptionService } from '../services/subscription.service';
-import { AuditPlan, Task } from '../types';
+import { AuditPlan, AuditPlanTemplate, Task } from '../types';
+import AuditTemplatePickerModal from '../components/Audits/AuditTemplatePickerModal';
 import { ClipboardList, User, Calendar, ExternalLink, Plus, AlertCircle, CheckCircle2, ListTodo, Trash2, Lock } from 'lucide-react';
 
 const AuditDashboard: React.FC = () => {
@@ -18,7 +19,9 @@ const AuditDashboard: React.FC = () => {
 
     const [showTemplateModal, setShowTemplateModal] = useState(false);
     const [selectedTask, setSelectedTask] = useState<Task | null>(null);
-    const [templates, setTemplates] = useState<any[]>([]);
+    const [templates, setTemplates] = useState<AuditPlanTemplate[]>([]);
+    const [isCreatingAudit, setIsCreatingAudit] = useState(false);
+    const [templateError, setTemplateError] = useState<string | null>(null);
 
     useEffect(() => {
         loadData();
@@ -80,7 +83,8 @@ const AuditDashboard: React.FC = () => {
         if (!selectedTask) return;
 
         try {
-            setLoading(true);
+            setIsCreatingAudit(true);
+            setTemplateError(null);
             const newAudit = await auditManagementService.createAuditPlan({
                 client_id: selectedTask.client_id,
                 lead_staff_id: selectedTask.staff_id,
@@ -96,76 +100,39 @@ const AuditDashboard: React.FC = () => {
                 await auditManagementService.createAuditFromTemplate(templateId, newAudit.id);
             }
 
+            setShowTemplateModal(false);
+            setSelectedTask(null);
             navigate(`/dashboard/audits/${newAudit.id}`);
         } catch (error) {
             console.error('Failed to initialize audit', error);
-            alert('Error creating audit workspace');
+            setTemplateError(error instanceof Error ? error.message : 'Error creating audit workspace.');
         } finally {
-            setLoading(false);
-            setShowTemplateModal(false);
-            setSelectedTask(null);
+            setIsCreatingAudit(false);
         }
+    };
+
+    const handleDeleteTemplate = async (templateId: string) => {
+        await auditManagementService.deleteTemplate(templateId);
+        setTemplates(prev => prev.filter(t => t.id !== templateId));
     };
 
     return (
         <div className="space-y-8 relative">
-            {/* Template Selection Modal */}
+            {/* Shared Template Selection Modal */}
             {showTemplateModal && (
-                <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4 backdrop-blur-sm">
-                    <div className="bg-white rounded-xl shadow-2xl max-w-lg w-full overflow-hidden animate-in fade-in zoom-in-95 duration-200">
-                        <div className="p-6 border-b border-gray-100">
-                            <h3 className="text-xl font-bold text-gray-900">Select Audit Template</h3>
-                            <p className="text-sm text-gray-500 mt-1">Choose a template to structure your new audit workspace.</p>
-                        </div>
-
-                        <div className="p-6 max-h-[60vh] overflow-y-auto space-y-3">
-                            {loading ? (
-                                <div className="flex flex-col items-center justify-center py-8">
-                                    <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-600 mb-4"></div>
-                                    <p className="text-gray-500 font-medium">Creating Audit Workspace...</p>
-                                    <p className="text-xs text-gray-400 mt-1">This may take a few moments for large templates.</p>
-                                </div>
-                            ) : (
-                                <>
-                                    <button
-                                        onClick={() => handleConfirmInitialize(null)}
-                                        className="w-full text-left p-4 rounded-xl border-2 border-dashed border-gray-300 hover:border-blue-500 hover:bg-blue-50 transition-all group"
-                                    >
-                                        <div className="font-bold text-gray-700 group-hover:text-blue-700">Continue without Template</div>
-                                        <div className="text-xs text-gray-500 mt-1">Start with an empty workspace</div>
-                                    </button>
-
-                                    {templates.map(t => (
-                                        <button
-                                            key={t.id}
-                                            onClick={() => handleConfirmInitialize(t.id)}
-                                            className="w-full text-left p-4 rounded-xl border border-gray-200 hover:border-blue-500 hover:shadow-md transition-all group bg-white"
-                                        >
-                                            <div className="flex justify-between items-start">
-                                                <div>
-                                                    <div className="font-bold text-gray-900 group-hover:text-blue-600">{t.name}</div>
-                                                    <div className="text-xs text-gray-500 mt-1 line-clamp-2">{t.description || 'No description'}</div>
-                                                </div>
-                                                {t.firm_id === null && (
-                                                    <span className="bg-blue-100 text-blue-700 text-[10px] font-bold px-2 py-0.5 rounded">SYSTEM</span>
-                                                )}
-                                            </div>
-                                        </button>
-                                    ))}
-                                </>
-                            )}
-                        </div>
-
-                        <div className="p-4 bg-gray-50 border-t border-gray-100 flex justify-end">
-                            <button
-                                onClick={() => setShowTemplateModal(false)}
-                                className="px-4 py-2 text-gray-600 font-bold hover:bg-gray-100 rounded-lg transition-colors"
-                            >
-                                Cancel
-                            </button>
-                        </div>
-                    </div>
-                </div>
+                <AuditTemplatePickerModal
+                    taskTitle={selectedTask?.title}
+                    templates={templates}
+                    isCreating={isCreatingAudit}
+                    error={templateError}
+                    onSelect={handleConfirmInitialize}
+                    onDeleteTemplate={handleDeleteTemplate}
+                    onClose={() => {
+                        setShowTemplateModal(false);
+                        setSelectedTask(null);
+                        setTemplateError(null);
+                    }}
+                />
             )}
 
             <div className="flex justify-between items-center">
